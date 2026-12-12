@@ -27,6 +27,6 @@ from eia_api.client import EIA, RATE_LIMIT, AsyncEIA
 from eia_api.models import Route
 
 #: The package version (also in pyproject.toml and CITATION.cff).
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = ["EIA", "RATE_LIMIT", "AsyncEIA", "Route", "main"]

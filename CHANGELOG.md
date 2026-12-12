@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Changed
 
 - Code moved to the standard wrapper layout: `core.py` is split into
@@ -22,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   and "Writing for human readers" and "Code review" sections in `AGENTS.md`
   are added. The mypy hook now runs through `uv run`, against the project's
   environment. No change to the package.
+
+### Removed
+
+- The `eia_api.core` module, whose code moved to the modules listed
+  above. It was never documented; import from `eia_api` instead.
 
 ### Security
 
@@ -356,7 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   interrogate (docstring coverage), codespell, pre-commit hooks, and GitHub
   Actions CI and publish workflows.
 
-[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/hmorao95/pyeia-client/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hmorao95/pyeia-client/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hmorao95/pyeia-client/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/hmorao95/pyeia-client/compare/v0.4.2...v0.4.3
