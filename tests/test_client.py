@@ -1,23 +1,20 @@
-"""Unit tests for :mod:`eia_api`.
+"""
+Tests for :mod:`eia_api.client`, never on the network.
 
-The tests never touch the network: a synthetic in-memory API that mimics the
-real EIA route/metadata/data envelope is built once and fed to the client either
-by monkeypatching :meth:`EIA._request` (the single HTTP choke point) or by
-stubbing the ``requests.Session`` used underneath it.
+A synthetic in-memory API is fed to the clients by monkeypatching
+:meth:`EIA._request` or by stubbing the HTTP session underneath it.
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import operator
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-import fire
 import httpx
 import pandas as pd
 import pytest
@@ -25,184 +22,21 @@ import requests
 from wrapkit.http import RateLimitError
 
 import eia_api
-import eia_api.core as eia_core
-from eia_api.core import EIA, Route
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-
-# --------------------------------------------------------------------------- #
-# Fixtures / helpers
-# --------------------------------------------------------------------------- #
-
-# Three monthly retail-price rows for one state/sector, as the API returns them
-# (all values are strings). Used to exercise parsing, export and pagination.
-_ROWS: list[dict[str, Any]] = [
-    {
-        "period": "2020-01",
-        "stateid": "CO",
-        "sectorid": "RES",
-        "price": "11.0",
-        "price-units": "cents/kWh",
-    },
-    {
-        "period": "2020-02",
-        "stateid": "CO",
-        "sectorid": "RES",
-        "price": "12.0",
-        "price-units": "cents/kWh",
-    },
-    {
-        "period": "2020-03",
-        "stateid": "CO",
-        "sectorid": "RES",
-        "price": "13.0",
-        "price-units": "cents/kWh",
-    },
-]
-
-
-def _fake_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
-    """Return a canned ``response`` object for each mocked endpoint."""
-    lookup = dict(params)  # offset/length appear once, so a dict is enough here
-    if not endpoint:
-        return {
-            "id": "",
-            "routes": [
-                {
-                    "id": "electricity",
-                    "name": "Electricity",
-                    "description": "Power data",
-                }
-            ],
-        }
-    if endpoint == "electricity":
-        return {
-            "id": "electricity",
-            "routes": [
-                {
-                    "id": "retail-sales",
-                    "name": "Retail sales",
-                    "description": "Retail electricity sales",
-                }
-            ],
-        }
-    if endpoint == "electricity/retail-sales":
-        return {
-            "id": "retail-sales",
-            "routes": [],
-            "frequency": [{"id": "monthly", "description": "Monthly"}],
-            "facets": [
-                {"id": "stateid", "description": "State"},
-                {"id": "sectorid", "description": "Sector"},
-            ],
-            "data": {
-                "price": {"alias": "Average retail price", "units": "cents/kWh"},
-                "revenue": {"alias": "Revenue", "units": "million dollars"},
-            },
-            "startPeriod": "2001-01",
-            "endPeriod": "2020-03",
-        }
-    if endpoint == "electricity/retail-sales/data":
-        offset = int(lookup.get("offset", "0"))
-        length = int(lookup.get("length", "5000"))
-        return {
-            "total": str(len(_ROWS)),
-            "frequency": "monthly",
-            "data": _ROWS[offset : offset + length],
-        }
-    if endpoint == "electricity/retail-sales/facet/stateid":
-        return {
-            "facets": [
-                {"id": "CO", "name": "Colorado"},
-                {"id": "CA", "name": "California"},
-            ]
-        }
-    # A petroleum/natural-gas price route: the metadata maps the single "value"
-    # column to an empty list rather than an {alias, units} dict.
-    if endpoint == "petroleum/pri/spt":
-        return {
-            "id": "spt",
-            "routes": [],
-            "frequency": [{"id": "daily", "description": "Daily"}],
-            "facets": [{"id": "series", "description": "Series"}],
-            "data": {"value": []},
-            "startPeriod": "1986-01-02",
-            "endPeriod": "2020-03-15",
-        }
-    if endpoint == "petroleum/pri/spt/data":
-        rows = [
-            {
-                "period": "2020-01-02",
-                "series": "RWTC",
-                "value": "61.18",
-                "value-units": "$/bbl",
-            },
-            {
-                "period": "2020-01-03",
-                "series": "RWTC",
-                "value": "63.05",
-                "value-units": "$/bbl",
-            },
-        ]
-        offset = int(lookup.get("offset", "0"))
-        length = int(lookup.get("length", "5000"))
-        return {
-            "total": str(len(rows)),
-            "frequency": "daily",
-            "data": rows[offset : offset + length],
-        }
-    msg = f"unexpected endpoint {endpoint!r}"
-    raise AssertionError(msg)
-
-
-class _FakeResponse:
-    """Minimal stand-in for a :class:`requests.Response`."""
-
-    # Read by the client's debug log line after each request.
-    status_code = 200
-
-    def __init__(self, payload: dict[str, Any]) -> None:
-        """Store the canned JSON ``payload``."""
-        self._payload = payload
-
-    def json(self) -> dict[str, Any]:
-        """Return the canned payload."""
-        return self._payload
-
-    def raise_for_status(self) -> None:
-        """No-op; canned responses are always considered successful."""
-
-
-_ROUTE = "electricity/retail-sales"
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> EIA:
-    """Return a client whose HTTP layer is replaced by the synthetic API."""
-    eia = EIA(api_key="test-key")
-    monkeypatch.setattr(eia, "_request", _fake_request)
-    return eia
-
-
-@pytest.fixture
-def cli(client: EIA) -> eia_core._Cli:
-    """The Fire CLI facade, bound to the mocked client."""
-    facade = eia_core._Cli()
-    facade._eia = client  # swap the real client for the offline mock
-    return facade
-
-
-# --------------------------------------------------------------------------- #
-# Pure helpers
-# --------------------------------------------------------------------------- #
-
-
-def test_route_str() -> None:
-    """``Route`` renders as ``id — name``."""
-    assert (
-        str(Route("retail-sales", "Retail sales", "x")) == "retail-sales — Retail sales"
-    )
+from eia_api import EIA
+from eia_api import client as client_module
+from tests import fakes
+from tests.fakes import (
+    _LOCAL_HOURLY_ROUTE,
+    _LOCAL_HOURLY_ROWS,
+    _MULTI,
+    _MULTI_ROWS,
+    _PLANT_ROUTE,
+    _ROUTE,
+    _assert_tidy_dtypes,
+    _async_client,
+    _fake_request,
+    _FakeResponse,
+)
 
 
 def test_normalize_route_strips_slashes_and_data() -> None:
@@ -284,7 +118,6 @@ def test_api_key_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert EIA().api_key == "from-env"
 
 
-# --------------------------------------------------------------------------- #
 # Metadata / browsing
 # --------------------------------------------------------------------------- #
 
@@ -475,7 +308,7 @@ def test_async_get_data_pages_never_repeat_or_skip_tied_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The async client pages tied rows without repeats or gaps too."""
-    eia = eia_core.AsyncEIA(api_key="test-key")
+    eia = client_module.AsyncEIA(api_key="test-key")
 
     async def _areq(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
         return _unstable_request(endpoint, list(params))
@@ -569,7 +402,7 @@ def test_default_session_sends_package_user_agent(
     # headers into the prepared request, exactly as it would on the wire.
     monkeypatch.setattr(eia.session, "send", _fake_send)
     eia._request("electricity", eia._params())
-    assert sent == [eia_core._USER_AGENT]
+    assert sent == [client_module._USER_AGENT]
 
 
 def test_caller_session_headers_left_untouched() -> None:
@@ -587,37 +420,26 @@ def test_caller_session_headers_left_untouched() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _async_client(monkeypatch: pytest.MonkeyPatch) -> eia_core.AsyncEIA:
-    """An AsyncEIA whose ``_request`` is the offline synthetic API."""
-    eia = eia_core.AsyncEIA(api_key="test-key")
-
-    async def _areq(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
-        return _fake_request(endpoint, list(params))
-
-    monkeypatch.setattr(eia, "_request", _areq)
-    return eia
-
-
 def test_async_api_alias() -> None:
     """``EIA.AsyncAPI`` is the ``AsyncEIA`` class."""
-    assert EIA.AsyncAPI is eia_core.AsyncEIA
+    assert EIA.AsyncAPI is client_module.AsyncEIA
 
 
 def test_async_owns_client_by_default() -> None:
     """A client created without an httpx client owns (and will close) one."""
-    assert eia_core.AsyncEIA(api_key="k")._owns_client is True
+    assert client_module.AsyncEIA(api_key="k")._owns_client is True
 
 
 def test_async_aclose_without_client_is_noop() -> None:
     """Closing before any request was made is a harmless no-op."""
-    asyncio.run(eia_core.AsyncEIA(api_key="k").aclose())
+    asyncio.run(client_module.AsyncEIA(api_key="k").aclose())
 
 
 def test_async_default_client_sends_package_user_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The lazily-created httpx client sends the package User-Agent too."""
-    eia = eia_core.AsyncEIA(api_key="k")
+    eia = client_module.AsyncEIA(api_key="k")
     sent: list[str] = []
 
     async def _fake_send(
@@ -637,7 +459,7 @@ def test_async_default_client_sends_package_user_agent(
         await eia.aclose()
 
     asyncio.run(_run())
-    assert sent == [eia_core._USER_AGENT]
+    assert sent == [client_module._USER_AGENT]
 
 
 def test_async_browse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -821,407 +643,6 @@ def test_new_observations_excludes_revisions_when_disabled(client: EIA) -> None:
     ).empty
 
 
-# --------------------------------------------------------------------------- #
-# CLI
-# --------------------------------------------------------------------------- #
-
-
-def test_cli_browse(cli: eia_core._Cli) -> None:
-    """The browse subcommand prints the child routes."""
-    assert "electricity" in fire.Fire(cli, command=["browse"])
-
-
-def test_cli_facets(cli: eia_core._Cli) -> None:
-    """The facets subcommand prints the filtering dimensions."""
-    out = fire.Fire(cli, command=["facets", "electricity/retail-sales"])
-    assert "stateid" in out
-
-
-def test_cli_data_columns(cli: eia_core._Cli) -> None:
-    """The data-columns subcommand prints the value columns."""
-    out = fire.Fire(cli, command=["data_columns", "electricity/retail-sales"])
-    assert "price" in out
-
-
-def test_cli_facet_values(cli: eia_core._Cli) -> None:
-    """The facet-values subcommand prints the allowed values."""
-    out = fire.Fire(
-        cli, command=["facet_values", "electricity/retail-sales", "stateid"]
-    )
-    assert "Colorado" in out
-
-
-def test_cli_get_data_prints(cli: eia_core._Cli) -> None:
-    """get_data prints a table containing the requested data."""
-    out = fire.Fire(
-        cli, command=["get_data", "electricity/retail-sales", "--data", "price"]
-    )
-    assert "price" in out
-
-
-def test_cli_get_data_with_facets(cli: eia_core._Cli) -> None:
-    """get_data accepts a JSON facets mapping on the command line."""
-    out = fire.Fire(
-        cli,
-        command=[
-            "get_data",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-            "--facets",
-            '{"stateid": "CO"}',
-        ],
-    )
-    assert "CO" in out
-
-
-class _Recorder:
-    """Stand-in client that records the facets the CLI passes on."""
-
-    def __init__(self, calls: list[object]) -> None:
-        """Keep the list that each call's ``facets`` is appended to."""
-        self.calls = calls
-
-    def get_data(self, _route: str, **kwargs: object) -> pd.DataFrame:
-        """Record the facets and return an empty frame."""
-        self.calls.append(kwargs["facets"])
-        return pd.DataFrame()
-
-    def to_csv(self, _path: str, **kwargs: object) -> None:
-        """Record the facets."""
-        self.calls.append(kwargs["facets"])
-
-    def update_csv(self, _path: str, **kwargs: object) -> pd.DataFrame:
-        """Record the facets and report no changed rows."""
-        self.calls.append(kwargs["facets"])
-        return pd.DataFrame()
-
-
-@pytest.mark.parametrize(
-    ("command", "expected"),
-    [
-        # A bare leading-zero code is not valid Python, so Fire used to pass
-        # the whole argument on as a string instead of a mapping.
-        (["--facets", "{generatorid: 01}"], {"generatorid": "01"}),
-        (["--facets", "{generatorid: [01, 02]}"], {"generatorid": ["01", "02"]}),
-        # An all-zero code used to become the int 0.
-        (["--facets", "{generatorid: 00}"], {"generatorid": "00"}),
-        # The --flag=value form.
-        (["--facets={generatorid: 01}"], {"generatorid": "01"}),
-        # Quoted values and plain numbers parse as before.
-        (['--facets={"generatorid": "01"}'], {"generatorid": "01"}),
-        (["--facets", "{sectorid: [1, 2]}"], {"sectorid": [1, 2]}),
-        (["--facets", "{stateid: CO, plantid: 3}"], {"stateid": "CO", "plantid": 3}),
-    ],
-)
-def test_cli_keeps_facet_codes_as_text(
-    command: list[str], expected: dict[str, object]
-) -> None:
-    """Facet codes keep their leading zeros, whichever way they are given."""
-    calls: list[object] = []
-    cli = eia_core._Cli.__new__(eia_core._Cli)
-    cli._eia = _Recorder(calls)  # type: ignore[assignment]
-    eia_core._keep_codes_as_text()
-    route = "electricity/operating-generator-capacity"
-    fire.Fire(cli, command=["get-data", route, *command])
-    # The flag before the positional route.
-    fire.Fire(cli, command=["get-data", *command, route])
-    assert calls == [expected, expected]
-
-
-def test_cli_keeps_positional_and_writer_facet_codes(tmp_path: Path) -> None:
-    """Positional facets and the writers' facets keep leading zeros too."""
-    calls: list[object] = []
-    cli = eia_core._Cli.__new__(eia_core._Cli)
-    cli._eia = _Recorder(calls)  # type: ignore[assignment]
-    eia_core._keep_codes_as_text()
-    route = "electricity/operating-generator-capacity"
-    # Positionally: route, data, facets.
-    fire.Fire(cli, command=["get-data", route, "nameplate", "{generatorid: 01}"])
-    out = str(tmp_path / "gen.csv")
-    fire.Fire(cli, command=["to-csv", out, route, "--facets", "{generatorid: 01}"])
-    fire.Fire(cli, command=["update-csv", out, route, "--facets={generatorid: 01}"])
-    assert calls == [{"generatorid": "01"}] * 3
-
-
-def test_every_command_with_facets_keeps_codes_as_text() -> None:
-    """Each command taking ``facets`` gets the leading-zero-safe parser."""
-    eia_core._keep_codes_as_text()
-    commands = [
-        "get_data",
-        "to_csv",
-        "to_excel",
-        "to_parquet",
-        "to_json",
-        "update_csv",
-    ]
-    for name in commands:
-        named = fire.decorators.GetParseFns(getattr(eia_core._Cli, name))["named"]
-        assert named == {"facets": eia_core._facets_literal}
-    assert not fire.decorators.GetParseFns(eia_core._Cli.facet_values)["named"]
-
-
-def test_main_keeps_facet_codes_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The console entry point applies the facet handling itself."""
-    calls: list[object] = []
-    monkeypatch.setattr(eia_core, "EIA", lambda: _Recorder(calls))
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "pyeia-client",
-            "--log-level",
-            "WARNING",
-            "get-data",
-            "--facets",
-            "{generatorid: 01}",
-            "electricity/operating-generator-capacity",
-        ],
-    )
-    eia_core.main()
-    assert calls == [{"generatorid": "01"}]
-
-
-def test_cli_get_data_out_writes(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """get_data --out writes a CSV and reports the destination."""
-    out = tmp_path / "cli.csv"
-    msg = fire.Fire(
-        cli,
-        command=[
-            "get_data",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-            "--out",
-            str(out),
-        ],
-    )
-    assert out.exists()
-    assert "Wrote" in msg
-
-
-def test_cli_get_data_out_xlsx(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """get_data --out with an .xlsx name writes a real Excel workbook."""
-    out = tmp_path / "cli.xlsx"
-    fire.Fire(
-        cli,
-        command=[
-            "get_data",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-            "--out",
-            str(out),
-        ],
-    )
-    assert "price" in pd.read_excel(out).columns
-
-
-def test_cli_to_csv(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """The to_csv subcommand writes the file and reports it."""
-    out = tmp_path / "cli.csv"
-    msg = fire.Fire(
-        cli,
-        command=[
-            "to_csv",
-            str(out),
-            "--route",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-        ],
-    )
-    assert out.exists()
-    assert "Wrote" in msg
-
-
-def test_cli_to_parquet(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """The to_parquet subcommand writes a Parquet file."""
-    out = tmp_path / "cli.parquet"
-    fire.Fire(
-        cli,
-        command=[
-            "to_parquet",
-            str(out),
-            "--route",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-        ],
-    )
-    assert "price" in pd.read_parquet(out).columns
-
-
-def test_cli_to_json(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """The to_json subcommand writes JSON records."""
-    out = tmp_path / "cli.json"
-    fire.Fire(
-        cli,
-        command=[
-            "to_json",
-            str(out),
-            "--route",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-        ],
-    )
-    assert "price" in pd.read_json(out).columns
-
-
-def test_cli_update_csv(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """The update_csv subcommand writes the file and reports the count."""
-    out = tmp_path / "prices.csv"
-    msg = fire.Fire(
-        cli,
-        command=[
-            "update_csv",
-            str(out),
-            "--route",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-        ],
-    )
-    assert out.exists()
-    assert "3 new/revised rows" in msg
-
-
-class _RecordingEIA:
-    """Stand-in client that records the keyword arguments each method gets."""
-
-    def __init__(self) -> None:
-        """Start with no recorded calls."""
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    def __getattr__(self, name: str) -> Callable[..., pd.DataFrame]:
-        """Return a recorder for any client method (``get_data``, ``to_csv``...)."""
-
-        def _method(*_args: Any, **kwargs: Any) -> pd.DataFrame:
-            self.calls.append((name, kwargs))
-            return pd.DataFrame()
-
-        return _method
-
-
-@pytest.mark.parametrize(
-    ("command", "method"),
-    [
-        (["get_data", _ROUTE], "get_data"),
-        (["get_data", _ROUTE, "--out", "o.csv"], "to_csv"),
-        (["get_data", _ROUTE, "--out", "o.xlsx"], "to_excel"),
-        (["to_csv", "o.csv", _ROUTE], "to_csv"),
-        (["to_excel", "o.xlsx", _ROUTE], "to_excel"),
-        (["to_parquet", "o.parquet", _ROUTE], "to_parquet"),
-        (["to_json", "o.json", _ROUTE], "to_json"),
-        (["update_csv", "o.csv", _ROUTE], "update_csv"),
-    ],
-)
-def test_cli_bare_number_bounds_reach_the_client_as_text(
-    cli: eia_core._Cli,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    command: list[str],
-    method: str,
-) -> None:
-    """Fire turns ``--start 2024`` into an int; the client still gets ``"2024"``."""
-    monkeypatch.chdir(tmp_path)
-    recorder = _RecordingEIA()
-    monkeypatch.setattr(cli, "_eia", recorder)
-    fire.Fire(cli, command=[*command, "--start", "2024", "--end", "202406"])
-    [(name, kwargs)] = recorder.calls
-    assert name == method
-    assert kwargs["start"] == "2024"
-    assert kwargs["end"] == "202406"
-
-
-def test_cli_omitted_bounds_stay_none(
-    cli: eia_core._Cli, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Bounds left off the command line reach the client as ``None``."""
-    recorder = _RecordingEIA()
-    monkeypatch.setattr(cli, "_eia", recorder)
-    fire.Fire(cli, command=["get_data", _ROUTE])
-    [(_, kwargs)] = recorder.calls
-    assert kwargs["start"] is None
-    assert kwargs["end"] is None
-
-
-def test_cli_bare_number_bounds_match_the_library_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A CLI call with ``--start 2024`` sends the same requests as the library."""
-    eia = EIA(api_key="k")
-    sent: list[list[tuple[str, str]]] = []
-
-    def _fake_get(_url: str, params: list[tuple[str, str]], **_k: Any) -> _FakeResponse:
-        sent.append(list(params))
-        endpoint = _url.removeprefix(eia_core._BASE_URL).strip("/")
-        return _FakeResponse({"response": _fake_request(endpoint, params)})
-
-    monkeypatch.setattr(eia.session, "get", _fake_get)
-    eia.get_data(_ROUTE, data="price", start="2024")
-    library = list(sent)
-    eia._meta_cache.clear()  # make the CLI fetch the metadata again too
-    sent.clear()
-    facade = eia_core._Cli.__new__(eia_core._Cli)
-    facade._eia = eia
-    fire.Fire(
-        facade, command=["get_data", _ROUTE, "--data", "price", "--start", "2024"]
-    )
-    assert sent == library
-
-
-def test_cli_out_defaults_to_outputs_folder(
-    cli: eia_core._Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A bare output filename is written into the outputs/ folder."""
-    monkeypatch.chdir(tmp_path)
-    msg = fire.Fire(
-        cli,
-        command=[
-            "to_csv",
-            "prices.csv",
-            "--route",
-            "electricity/retail-sales",
-            "--data",
-            "price",
-        ],
-    )
-    assert (tmp_path / "outputs" / "prices.csv").exists()
-    assert "outputs" in msg
-
-
-def test_cli_reports_errors_cleanly(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """An expected error exits 1 with a concise message, not a traceback."""
-    monkeypatch.setattr(sys, "argv", ["pyeia-client", "browse", "electricity"])
-    # No API key configured anywhere -> ValueError from _params, caught by main.
-    monkeypatch.delenv("EIA_API_KEY", raising=False)
-    with pytest.raises(SystemExit) as excinfo:
-        eia_core.main()
-    assert excinfo.value.code == 1
-    assert "Error: No EIA API key" in capsys.readouterr().err
-
-
-# --------------------------------------------------------------------------- #
-# Logging
-# --------------------------------------------------------------------------- #
-
-
-@pytest.fixture(autouse=True)
-def _reset_package_logger() -> Iterator[None]:
-    """Undo any CLI logging setup a test made, so tests stay independent."""
-    yield
-    log = logging.getLogger("eia_api")
-    for handler in list(log.handlers):
-        if getattr(handler, eia_core._CLI_HANDLER_FLAG, False):
-            log.removeHandler(handler)
-            handler.close()
-    log.setLevel(logging.NOTSET)
-
-
 def test_request_logs_without_the_key(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1260,7 +681,7 @@ def test_transport_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_async_http_status_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """An httpx status error, which quotes the URL, comes out with the key masked."""
     canary = "async-canary-key-654"
-    eia = eia_core.AsyncEIA(api_key=canary, requests_per_second=None)
+    eia = client_module.AsyncEIA(api_key=canary, requests_per_second=None)
 
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any
@@ -1330,80 +751,6 @@ def test_update_csv_logs_each_outcome(
     assert f"{path} is already up to date" in caplog.text
 
 
-def test_configure_logging_rejects_unknown_level() -> None:
-    """A misspelled level is a clear error, not a silent default."""
-    with pytest.raises(ValueError, match="log_level must be one of"):
-        eia_core._configure_logging("loud")
-
-
-def test_configure_logging_does_not_stack_handlers() -> None:
-    """Reconfiguring replaces the CLI handlers instead of adding more."""
-    eia_core._configure_logging("INFO")
-    eia_core._configure_logging("DEBUG")
-    log = logging.getLogger("eia_api")
-    ours = [h for h in log.handlers if getattr(h, eia_core._CLI_HANDLER_FLAG, False)]
-    assert len(ours) == 1
-    assert log.level == logging.DEBUG
-
-
-def test_configure_logging_console_goes_to_stderr(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Console log lines go to stderr so stdout stays pipeable."""
-    eia_core._configure_logging("INFO")
-    logging.getLogger("eia_api").info("hello from the log")
-    captured = capsys.readouterr()
-    assert "hello from the log" in captured.err
-    assert "hello from the log" not in captured.out
-
-
-def test_configure_logging_file_gets_debug(tmp_path: Path) -> None:
-    """The log file records DEBUG lines even when the console is quieter."""
-    log_file = tmp_path / "run.log"
-    eia_core._configure_logging("WARNING", str(log_file))
-    logging.getLogger("eia_api").debug("detail for the file")
-    text = log_file.read_text(encoding="utf-8")
-    assert "eia_api - DEBUG - detail for the file" in text
-
-
-def test_log_file_traceback_has_no_color_codes(tmp_path: Path) -> None:
-    """A traceback colored for the console is written plain to the log file."""
-    log_file = tmp_path / "run.log"
-    eia_core._configure_logging("DEBUG", str(log_file))
-    for handler in logging.getLogger("eia_api").handlers:
-        formatter = getattr(handler, "formatter", None)
-        if formatter is not None and hasattr(formatter, "force_color"):
-            formatter.force_color = True  # color the console even off a tty
-    with pytest.raises(ValueError, match="log_level") as info:
-        eia_core._configure_logging("loud")  # fails before touching handlers
-    logging.getLogger("eia_api").debug("failed", exc_info=info.value)
-    text = log_file.read_text(encoding="utf-8")
-    assert "ValueError: log_level must be one of" in text
-    assert "\x1b[" not in text
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        ["--log-level", "info", "browse"],
-        ["browse", "--log-level", "info"],
-    ],
-)
-def test_cli_log_level_flag(
-    command: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """--log-level works before or after the subcommand."""
-    monkeypatch.setattr(EIA, "_request", lambda _self, e, p: _fake_request(e, p))
-    monkeypatch.setenv("EIA_API_KEY", "k")
-    out = fire.Fire(eia_core._Cli, command=command)
-    assert "electricity" in out
-    assert logging.getLogger("eia_api").level == logging.INFO
-    # Log lines (none at INFO for browse) never land on stdout.
-    assert "INFO" not in capsys.readouterr().out
-
-
 def test_redaction_masks_registered_key_outside_urls(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1419,166 +766,7 @@ def test_redaction_masks_registered_key_outside_urls(
 def test_short_keys_are_not_registered() -> None:
     """A tiny key is not masked as plain text, which would mangle other words."""
     EIA(api_key="k")
-    assert "k" not in eia_core._REDACT_FILTER.secrets
-
-
-def test_main_writes_traceback_to_log_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """On an expected error the log file keeps the full traceback."""
-    log_file = tmp_path / "eia.log"
-    monkeypatch.setattr(
-        sys, "argv", ["pyeia-client", "--log-file", str(log_file), "browse"]
-    )
-    monkeypatch.delenv("EIA_API_KEY", raising=False)
-    with pytest.raises(SystemExit):
-        eia_core.main()
-    text = log_file.read_text(encoding="utf-8")
-    assert "Command failed" in text
-    assert "Traceback" in text
-
-
-# --------------------------------------------------------------------------- #
-# Packaging metadata
-# --------------------------------------------------------------------------- #
-
-
-def _file_version(path: Path, pattern: str) -> str:
-    """Return the first version captured by ``pattern`` in ``path``."""
-    import re
-
-    match = re.search(pattern, path.read_text(encoding="utf-8"), re.MULTILINE)
-    assert match is not None, f"no version found in {path}"
-    return match.group(1)
-
-
-def test_pyproject_and_citation_versions_agree() -> None:
-    """The pyproject.toml and CITATION.cff versions must stay in lockstep."""
-    root = Path(__file__).resolve().parents[1]
-    pyproject = _file_version(root / "pyproject.toml", r'^version = "([^"]+)"')
-    citation = _file_version(root / "CITATION.cff", r'^version:\s*"?([^"\s]+)"?')
-    assert pyproject == citation
-
-
-# --------------------------------------------------------------------------- #
-# Tidy output, polars, incremental updates in the tidy shape
-# --------------------------------------------------------------------------- #
-
-_MULTI = "electricity/state-profiles"
-
-# Two measures per row, facet label columns after each id, a measure with no
-# "-units" companion ("customers") and a non-numeric cell ("(s)"). Rows are
-# deliberately out of order so the tidy sort is exercised.
-_MULTI_ROWS: list[dict[str, Any]] = [
-    {
-        "period": "2021",
-        "stateid": "TX",
-        "stateDescription": "Texas",
-        "sectorid": "RES",
-        "sectorName": "residential",
-        "price": "12.5",
-        "price-units": "cents/kWh",
-        "sales": "(s)",
-        "sales-units": "MWh",
-        "customers": "100",
-    },
-    {
-        "period": "2020",
-        "stateid": "TX",
-        "stateDescription": "Texas",
-        "sectorid": "RES",
-        "sectorName": "residential",
-        "price": "12.0",
-        "price-units": "cents/kWh",
-        "sales": "5.0",
-        "sales-units": "MWh",
-        "customers": "90",
-    },
-    {
-        "period": "2020",
-        "stateid": "CO",
-        "stateDescription": "Colorado",
-        "sectorid": "RES",
-        "sectorName": "residential",
-        "price": "11.0",
-        "price-units": "cents/kWh",
-        "sales": "3.0",
-        "sales-units": "MWh",
-        "customers": "50",
-    },
-]
-
-# Numeric-looking facet ids: a CSV round-trip would turn "3" into 3 and "01"
-# into 1, so the incremental helpers must compare keys as strings.
-_PLANT_ROUTE = "electricity/facility-fuel"
-_PLANT_ROWS: list[dict[str, Any]] = [
-    {"period": "2020-01", "plantid": "3", "gen": "1.5", "gen-units": "MWh"},
-    {"period": "2020-01", "plantid": "01", "gen": "2.5", "gen-units": "MWh"},
-]
-
-# A local-hourly route spanning a DST fall-back: 01:00 occurs twice, at offsets
-# -04 and -05.
-_LOCAL_HOURLY_ROUTE = "electricity/rto/region-data"
-_LOCAL_HOURLY_ROWS: list[dict[str, Any]] = [
-    {"period": p, "respondent": "PJM", "gen": g, "gen-units": "MWh"}
-    for p, g in [
-        ("2024-11-03T00-04", "1.0"),
-        ("2024-11-03T01-04", "2.0"),
-        ("2024-11-03T01-05", "3.0"),
-        ("2024-11-03T02-05", "4.0"),
-    ]
-]
-
-# Value columns of the extra synthetic routes (served as their metadata).
-_EXTRA_MEASURES = {"price", "sales", "customers", "gen"}
-
-
-def _tidy_request(
-    rows: dict[str, list[dict[str, Any]]],
-) -> Callable[[str, list[tuple[str, str]]], dict[str, Any]]:
-    """Extend the synthetic API with extra data routes serving ``rows``."""
-
-    def _request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
-        route = endpoint.removesuffix("/data")
-        if route in rows and endpoint.endswith("/data"):
-            data = rows[route]
-            return {"total": str(len(data)), "data": list(data)}
-        if route in rows:
-            columns = {c for r in rows[route] for c in r} & _EXTRA_MEASURES
-            return {"routes": [], "data": {c: {"alias": c} for c in sorted(columns)}}
-        return _fake_request(endpoint, params)
-
-    return _request
-
-
-@pytest.fixture
-def tclient(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> EIA:
-    """A client whose synthetic API also serves the multi-measure routes."""
-    eia = EIA(api_key="test-key")
-    rows = {
-        _MULTI: _MULTI_ROWS,
-        _PLANT_ROUTE: _PLANT_ROWS,
-        _LOCAL_HOURLY_ROUTE: _LOCAL_HOURLY_ROWS,
-    }
-    monkeypatch.setattr(eia, "_request", _tidy_request(rows))
-    return eia
-
-
-def _assert_tidy_dtypes(frame: pd.DataFrame, dims: list[str]) -> None:
-    """Check the exact tidy columns, their order and dtypes."""
-    assert list(frame.columns) == ["date", *dims, "value", "unit"]
-    assert frame["date"].dtype == "datetime64[ns]"
-    for col in dims:
-        assert frame[col].dtype == "string", col
-    assert frame["value"].dtype == "float64"
-    assert frame["unit"].dtype == "string"
-
-
-def test_snake_case_names() -> None:
-    """API column names become snake_case dimension names."""
-    assert eia_core._snake("stateDescription") == "state_description"
-    assert eia_core._snake("area-name") == "area_name"
-    assert eia_core._snake("stateid") == "stateid"
+    assert "k" not in client_module._REDACT_FILTER.secrets
 
 
 def test_get_data_default_shape_unchanged_by_new_options(client: EIA) -> None:
@@ -1625,35 +813,6 @@ def test_get_data_tidy_multi_measure(tclient: EIA) -> None:
     # A non-numeric cell becomes NaN, and its row is kept.
     sales_tx = frame[(frame["variable"] == "sales") & (frame["stateid"] == "TX")]
     assert sales_tx["value"].isna().tolist() == [False, True]
-
-
-def test_to_tidy_uses_lone_units_column() -> None:
-    """Routes with a single ``units`` column take the unit from it."""
-    raw = pd.DataFrame(
-        {
-            "date": pd.to_datetime(["2020-01-02"]),
-            "period": ["2020-01-02"],
-            "series": ["RWTC"],
-            "value": [61.0],
-            "units": ["$/bbl"],
-        }
-    )
-    tidy = eia_core._to_tidy(raw, ["value"])
-    assert list(tidy.columns) == ["date", "series", "variable", "value", "unit"]
-    assert tidy["unit"].tolist() == ["$/bbl"]
-
-
-def test_to_tidy_blank_unit_is_na() -> None:
-    """An empty unit string is reported as missing."""
-    raw = pd.DataFrame(
-        {
-            "date": pd.to_datetime(["2020-01-01"]),
-            "x": ["a"],
-            "v": ["1"],
-            "v-units": [""],
-        }
-    )
-    assert eia_core._to_tidy(raw, ["v"])["unit"].isna().all()
 
 
 def test_get_data_tidy_empty(client: EIA, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1816,44 +975,11 @@ def test_update_csv_local_hourly_keeps_both_dst_hours(
     assert tclient.update_csv(path, _LOCAL_HOURLY_ROUTE, data="gen", tidy=tidy).empty
 
 
-def test_cli_get_data_tidy(cli: eia_core._Cli) -> None:
-    """``get-data --tidy`` prints the tidy columns."""
-    text = fire.Fire(cli, command=["get_data", _ROUTE, "--data", "price", "--tidy"])
-    header = text.splitlines()[0].split()
-    assert header == ["date", "stateid", "sectorid", "variable", "value", "unit"]
-
-
-def test_cli_to_parquet_tidy(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """``to-parquet --tidy`` writes the tidy shape."""
-    out = tmp_path / "t.parquet"
-    command = ["to-parquet", str(out), "--route", _ROUTE, "--data", "price", "--tidy"]
-    fire.Fire(cli, command=command)
-    assert list(pd.read_parquet(out).columns)[-2:] == ["value", "unit"]
-
-
-def test_cli_get_data_out_tidy(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """``get-data --out x.csv --tidy`` writes the tidy shape."""
-    out = tmp_path / "t.csv"
-    command = ["get-data", _ROUTE, "--data", "price", "--out", str(out), "--tidy"]
-    fire.Fire(cli, command=command)
-    assert "variable" in pd.read_csv(out).columns
-
-
-def test_cli_update_csv_tidy(cli: eia_core._Cli, tmp_path: Path) -> None:
-    """``update-csv --tidy`` creates a tidy CSV, then reports nothing new."""
-    out = tmp_path / "t.csv"
-    command = ["update-csv", str(out), "--route", _ROUTE, "--data", "price", "--tidy"]
-    assert "3 new/revised rows" in fire.Fire(cli, command=command)
-    assert "unit" in pd.read_csv(out).columns
-    assert "0 new/revised rows" in fire.Fire(cli, command=command)
-
-
-# --------------------------------------------------------------------------- #
 # No response cache: every call goes to the API
 # --------------------------------------------------------------------------- #
 
-_CLIENT_CLASSES = [EIA, eia_core.AsyncEIA]
-_ClientClass = type[EIA] | type[eia_core.AsyncEIA]
+_CLIENT_CLASSES = [EIA, client_module.AsyncEIA]
+_ClientClass = type[EIA] | type[client_module.AsyncEIA]
 
 
 @pytest.mark.parametrize("cls", _CLIENT_CLASSES)
@@ -1864,7 +990,7 @@ def test_cache_arguments_are_gone(cls: _ClientClass, name: str) -> None:
     with pytest.raises(TypeError, match=name):
         cls(api_key="k", **kwargs)
     assert not hasattr(eia_api, "DEFAULT_CACHE_DIR")
-    assert not hasattr(eia_core, "DEFAULT_CACHE_DIR")
+    assert not hasattr(client_module, "DEFAULT_CACHE_DIR")
 
 
 _PAYLOAD = {"response": {"id": "electricity", "routes": []}}
@@ -1885,7 +1011,9 @@ def _sync_fetch_twice(monkeypatch: pytest.MonkeyPatch, eia: EIA) -> int:
     return len(calls)
 
 
-def _async_fetch_twice(monkeypatch: pytest.MonkeyPatch, eia: eia_core.AsyncEIA) -> int:
+def _async_fetch_twice(
+    monkeypatch: pytest.MonkeyPatch, eia: client_module.AsyncEIA
+) -> int:
     """Make the same async request twice through a stub transport; count sends."""
     calls: list[int] = []
 
@@ -1925,49 +1053,9 @@ def test_async_repeat_calls_write_nothing(
 ) -> None:
     """Every async call hits the network and nothing is written under home."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    eia = eia_core.AsyncEIA(api_key="k", requests_per_second=None)
+    eia = client_module.AsyncEIA(api_key="k", requests_per_second=None)
     assert _async_fetch_twice(monkeypatch, eia) == 2
     assert not any(tmp_path.rglob("*"))
-
-
-@pytest.mark.parametrize("command", [["browse"], ["--log-level", "INFO", "browse"]])
-def test_cli_builds_a_default_client(
-    command: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The CLI builds one default client, with global flags before the command."""
-    monkeypatch.setenv("EIA_API_KEY", "k")
-    built: list[EIA] = []
-
-    class _Recording(EIA):
-        """An :class:`EIA` that records each instance the CLI builds."""
-
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            """Build the client as usual, then remember it."""
-            super().__init__(*args, **kwargs)
-            built.append(self)
-
-    monkeypatch.setattr(eia_core, "EIA", _Recording)
-    monkeypatch.setattr(
-        EIA, "_request", lambda _self, endpoint, params: _fake_request(endpoint, params)
-    )
-    monkeypatch.setattr(sys, "argv", ["pyeia-client", *command])
-    eia_core.main()
-    assert "electricity" in capsys.readouterr().out
-    assert len(built) == 1
-
-
-def test_bind_bool_flags_leaves_fire_flags_alone() -> None:
-    """Only bare boolean flags before ``--`` are rewritten."""
-    argv = ["update-csv", "--tidy", "out.csv", "--", "--tidy"]
-    assert eia_core._bind_bool_flags(argv) == [
-        "update-csv",
-        "--tidy=True",
-        "out.csv",
-        "--",
-        "--tidy",
-    ]
 
 
 @pytest.mark.parametrize("tidy", [False, True])
@@ -2003,25 +1091,6 @@ def test_get_data_rejects_non_mapping_facets(client: EIA) -> None:
         client.get_data(_ROUTE, data="price", facets=unparsed)
 
 
-def test_main_reports_unparsable_facets_cleanly(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-) -> None:
-    """A ``--facets`` value Fire cannot parse exits 1 with a message, no traceback."""
-    monkeypatch.setenv("EIA_API_KEY", "k")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        EIA, "_request", lambda _self, endpoint, params: _fake_request(endpoint, params)
-    )
-    argv = ["pyeia-client", "get-data", _ROUTE, "--data", "price"]
-    monkeypatch.setattr(sys, "argv", [*argv, "--facets", "{stateid: [CO, TX}"])
-    with pytest.raises(SystemExit) as excinfo:
-        eia_core.main()
-    assert excinfo.value.code == 1
-    assert "Error: facets must be a mapping" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("value", [3, 3.0, ["3", 4]])
 def test_get_data_accepts_scalar_facet_values(
     tclient: EIA, monkeypatch: pytest.MonkeyPatch, value: object
@@ -2040,34 +1109,6 @@ def test_get_data_accepts_scalar_facet_values(
     tclient.get_data(_PLANT_ROUTE, data="gen", facets=facets)
     values = value if isinstance(value, list) else [value]
     assert sent[0] == [("facets[plantid][]", str(v)) for v in values]
-
-
-def test_every_bool_cli_parameter_is_pinned() -> None:
-    """Each boolean parameter of every CLI command is in ``_BOOL_FLAGS``."""
-    found = {
-        name
-        for _, command in inspect.getmembers(eia_core._Cli, inspect.isfunction)
-        for name, param in inspect.signature(command).parameters.items()
-        if param.annotation in {bool, "bool"}
-    }
-    assert found == set(eia_core._BOOL_FLAGS)
-
-
-def test_main_bare_tidy_does_not_swallow_the_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``update-csv --tidy out.csv <route>`` writes ``out.csv`` in the tidy shape."""
-    monkeypatch.setenv("EIA_API_KEY", "k")
-    monkeypatch.setattr(
-        EIA, "_request", lambda _self, endpoint, params: _fake_request(endpoint, params)
-    )
-    out = tmp_path / "out.csv"
-    argv = ["pyeia-client", "update-csv", "--tidy", str(out), _ROUTE]
-    monkeypatch.setattr(sys, "argv", [*argv, "--data", "price"])
-    eia_core.main()
-    written = pd.read_csv(out)
-    assert {"variable", "value", "unit"} <= set(written.columns)
-    assert len(written) == 3
 
 
 @pytest.mark.parametrize("tidy", [False, True])
@@ -2096,7 +1137,7 @@ def test_update_csv_empty_first_fetch_writes_nothing(
     """An empty first fetch leaves no file, so the next run can still fill it."""
     path = tmp_path / "prices.csv"
     with monkeypatch.context() as patch:
-        patch.setitem(globals(), "_ROWS", [])  # the API returns no rows
+        patch.setattr(fakes, "_ROWS", [])  # the API returns no rows
         assert client.update_csv(path, route=_ROUTE, data="price").empty
     assert not path.exists()
     # A blank file an earlier version left behind counts as no data too.
@@ -2165,29 +1206,29 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 def test_rate_limit_constant() -> None:
     """RATE_LIMIT is 2 requests per second and says it is the client's choice."""
-    assert eia_api.RATE_LIMIT is eia_core.RATE_LIMIT
-    assert eia_core.RATE_LIMIT.interval == pytest.approx(0.5)
-    assert "no published limit" in eia_core.RATE_LIMIT.source
-    assert "eia.gov/opendata/documentation.php" in eia_core.RATE_LIMIT.source
+    assert eia_api.RATE_LIMIT is client_module.RATE_LIMIT
+    assert client_module.RATE_LIMIT.interval == pytest.approx(0.5)
+    assert "no published limit" in client_module.RATE_LIMIT.source
+    assert "eia.gov/opendata/documentation.php" in client_module.RATE_LIMIT.source
 
 
-@pytest.mark.parametrize("cls", [EIA, eia_core.AsyncEIA])
+@pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 @pytest.mark.parametrize("rate", [None, 0])
 def test_default_and_none_rate_is_the_limit(cls: type[Any], rate: float | None) -> None:
     """The default, ``None`` and ``0`` all mean the limit's rate: never unthrottled."""
     eia = cls(api_key="k", requests_per_second=rate)
-    assert eia._throttler.interval == pytest.approx(eia_core.RATE_LIMIT.interval)
+    assert eia._throttler.interval == pytest.approx(client_module.RATE_LIMIT.interval)
     assert cls(api_key="k")._throttler.interval == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("cls", [EIA, eia_core.AsyncEIA])
+@pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 def test_faster_rate_raises(cls: type[Any]) -> None:
     """Asking for more than the limit fails when the client is built."""
     with pytest.raises(RateLimitError, match="exceeds the provider's limit"):
         cls(api_key="k", requests_per_second=9.0)
 
 
-@pytest.mark.parametrize("cls", [EIA, eia_core.AsyncEIA])
+@pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 def test_slower_rate_is_kept(cls: type[Any]) -> None:
     """A rate below the limit is honoured as given."""
     eia = cls(api_key="k", requests_per_second=0.25)
@@ -2197,7 +1238,7 @@ def test_slower_rate_is_kept(cls: type[Any]) -> None:
 def test_sync_and_async_share_one_budget(clock: _Clock) -> None:
     """Every client in the process draws on the api.eia.gov budget."""
     first = EIA(api_key="k")
-    second = eia_core.AsyncEIA(api_key="k")
+    second = client_module.AsyncEIA(api_key="k")
     assert first._throttler._state is second._throttler._state
     first._throttler.wait()
     asyncio.run(second._throttler.await_turn())  # must wait for the sync request
@@ -2239,7 +1280,7 @@ def test_sync_paging_waits_before_every_page(monkeypatch: pytest.MonkeyPatch) ->
     def _fake_get(url: str, params: list[tuple[str, str]], **_k: Any) -> _FakeResponse:
         """Answer from the synthetic API and count the call."""
         gets["n"] += 1
-        endpoint = url.removeprefix(eia_core._BASE_URL).strip("/")
+        endpoint = url.removeprefix(client_module._BASE_URL).strip("/")
         return _FakeResponse({"response": _fake_request(endpoint, params)})
 
     monkeypatch.setattr(eia.session, "get", _fake_get)
@@ -2320,7 +1361,7 @@ def test_async_requests_and_retries_are_throttled(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Async requests are spaced, and a retried 503 waits on the throttle again."""
-    eia = eia_core.AsyncEIA(api_key="k")
+    eia = client_module.AsyncEIA(api_key="k")
     statuses = [503, 200, 200]
     sent = {"n": 0}
 
@@ -2354,7 +1395,7 @@ def test_async_concurrent_requests_queue(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Concurrent async requests leave the client 0.5 s apart."""
-    eia = eia_core.AsyncEIA(api_key="k")
+    eia = client_module.AsyncEIA(api_key="k")
 
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any

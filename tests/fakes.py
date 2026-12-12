@@ -1,0 +1,273 @@
+"""
+Fakes shared by the tests: a synthetic in-memory EIA API.
+
+It mimics the real EIA route/metadata/data envelope and is fed to the client
+either by monkeypatching :meth:`EIA._request` (the single HTTP choke point) or
+by stubbing the ``requests.Session`` used underneath it.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from eia_api import client as client_module
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import pandas as pd
+    import pytest
+
+
+# --------------------------------------------------------------------------- #
+# Fixtures / helpers
+# --------------------------------------------------------------------------- #
+
+# Three monthly retail-price rows for one state/sector, as the API returns them
+# (all values are strings). Used to exercise parsing, export and pagination.
+_ROWS: list[dict[str, Any]] = [
+    {
+        "period": "2020-01",
+        "stateid": "CO",
+        "sectorid": "RES",
+        "price": "11.0",
+        "price-units": "cents/kWh",
+    },
+    {
+        "period": "2020-02",
+        "stateid": "CO",
+        "sectorid": "RES",
+        "price": "12.0",
+        "price-units": "cents/kWh",
+    },
+    {
+        "period": "2020-03",
+        "stateid": "CO",
+        "sectorid": "RES",
+        "price": "13.0",
+        "price-units": "cents/kWh",
+    },
+]
+
+
+def _fake_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+    """Return a canned ``response`` object for each mocked endpoint."""
+    lookup = dict(params)  # offset/length appear once, so a dict is enough here
+    if not endpoint:
+        return {
+            "id": "",
+            "routes": [
+                {
+                    "id": "electricity",
+                    "name": "Electricity",
+                    "description": "Power data",
+                }
+            ],
+        }
+    if endpoint == "electricity":
+        return {
+            "id": "electricity",
+            "routes": [
+                {
+                    "id": "retail-sales",
+                    "name": "Retail sales",
+                    "description": "Retail electricity sales",
+                }
+            ],
+        }
+    if endpoint == "electricity/retail-sales":
+        return {
+            "id": "retail-sales",
+            "routes": [],
+            "frequency": [{"id": "monthly", "description": "Monthly"}],
+            "facets": [
+                {"id": "stateid", "description": "State"},
+                {"id": "sectorid", "description": "Sector"},
+            ],
+            "data": {
+                "price": {"alias": "Average retail price", "units": "cents/kWh"},
+                "revenue": {"alias": "Revenue", "units": "million dollars"},
+            },
+            "startPeriod": "2001-01",
+            "endPeriod": "2020-03",
+        }
+    if endpoint == "electricity/retail-sales/data":
+        offset = int(lookup.get("offset", "0"))
+        length = int(lookup.get("length", "5000"))
+        return {
+            "total": str(len(_ROWS)),
+            "frequency": "monthly",
+            "data": _ROWS[offset : offset + length],
+        }
+    if endpoint == "electricity/retail-sales/facet/stateid":
+        return {
+            "facets": [
+                {"id": "CO", "name": "Colorado"},
+                {"id": "CA", "name": "California"},
+            ]
+        }
+    # A petroleum/natural-gas price route: the metadata maps the single "value"
+    # column to an empty list rather than an {alias, units} dict.
+    if endpoint == "petroleum/pri/spt":
+        return {
+            "id": "spt",
+            "routes": [],
+            "frequency": [{"id": "daily", "description": "Daily"}],
+            "facets": [{"id": "series", "description": "Series"}],
+            "data": {"value": []},
+            "startPeriod": "1986-01-02",
+            "endPeriod": "2020-03-15",
+        }
+    if endpoint == "petroleum/pri/spt/data":
+        rows = [
+            {
+                "period": "2020-01-02",
+                "series": "RWTC",
+                "value": "61.18",
+                "value-units": "$/bbl",
+            },
+            {
+                "period": "2020-01-03",
+                "series": "RWTC",
+                "value": "63.05",
+                "value-units": "$/bbl",
+            },
+        ]
+        offset = int(lookup.get("offset", "0"))
+        length = int(lookup.get("length", "5000"))
+        return {
+            "total": str(len(rows)),
+            "frequency": "daily",
+            "data": rows[offset : offset + length],
+        }
+    msg = f"unexpected endpoint {endpoint!r}"
+    raise AssertionError(msg)
+
+
+class _FakeResponse:
+    """Minimal stand-in for a :class:`requests.Response`."""
+
+    # Read by the client's debug log line after each request.
+    status_code = 200
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        """Store the canned JSON ``payload``."""
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        """Return the canned payload."""
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        """No-op; canned responses are always considered successful."""
+
+
+_ROUTE = "electricity/retail-sales"
+
+
+def _async_client(monkeypatch: pytest.MonkeyPatch) -> client_module.AsyncEIA:
+    """An AsyncEIA whose ``_request`` is the offline synthetic API."""
+    eia = client_module.AsyncEIA(api_key="test-key")
+
+    async def _areq(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+        return _fake_request(endpoint, list(params))
+
+    monkeypatch.setattr(eia, "_request", _areq)
+    return eia
+
+
+_MULTI = "electricity/state-profiles"
+
+# Two measures per row, facet label columns after each id, a measure with no
+# "-units" companion ("customers") and a non-numeric cell ("(s)"). Rows are
+# deliberately out of order so the tidy sort is exercised.
+_MULTI_ROWS: list[dict[str, Any]] = [
+    {
+        "period": "2021",
+        "stateid": "TX",
+        "stateDescription": "Texas",
+        "sectorid": "RES",
+        "sectorName": "residential",
+        "price": "12.5",
+        "price-units": "cents/kWh",
+        "sales": "(s)",
+        "sales-units": "MWh",
+        "customers": "100",
+    },
+    {
+        "period": "2020",
+        "stateid": "TX",
+        "stateDescription": "Texas",
+        "sectorid": "RES",
+        "sectorName": "residential",
+        "price": "12.0",
+        "price-units": "cents/kWh",
+        "sales": "5.0",
+        "sales-units": "MWh",
+        "customers": "90",
+    },
+    {
+        "period": "2020",
+        "stateid": "CO",
+        "stateDescription": "Colorado",
+        "sectorid": "RES",
+        "sectorName": "residential",
+        "price": "11.0",
+        "price-units": "cents/kWh",
+        "sales": "3.0",
+        "sales-units": "MWh",
+        "customers": "50",
+    },
+]
+
+# Numeric-looking facet ids: a CSV round-trip would turn "3" into 3 and "01"
+# into 1, so the incremental helpers must compare keys as strings.
+_PLANT_ROUTE = "electricity/facility-fuel"
+_PLANT_ROWS: list[dict[str, Any]] = [
+    {"period": "2020-01", "plantid": "3", "gen": "1.5", "gen-units": "MWh"},
+    {"period": "2020-01", "plantid": "01", "gen": "2.5", "gen-units": "MWh"},
+]
+
+# A local-hourly route spanning a DST fall-back: 01:00 occurs twice, at offsets
+# -04 and -05.
+_LOCAL_HOURLY_ROUTE = "electricity/rto/region-data"
+_LOCAL_HOURLY_ROWS: list[dict[str, Any]] = [
+    {"period": p, "respondent": "PJM", "gen": g, "gen-units": "MWh"}
+    for p, g in [
+        ("2024-11-03T00-04", "1.0"),
+        ("2024-11-03T01-04", "2.0"),
+        ("2024-11-03T01-05", "3.0"),
+        ("2024-11-03T02-05", "4.0"),
+    ]
+]
+
+# Value columns of the extra synthetic routes (served as their metadata).
+_EXTRA_MEASURES = {"price", "sales", "customers", "gen"}
+
+
+def _tidy_request(
+    rows: dict[str, list[dict[str, Any]]],
+) -> Callable[[str, list[tuple[str, str]]], dict[str, Any]]:
+    """Extend the synthetic API with extra data routes serving ``rows``."""
+
+    def _request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+        route = endpoint.removesuffix("/data")
+        if route in rows and endpoint.endswith("/data"):
+            data = rows[route]
+            return {"total": str(len(data)), "data": list(data)}
+        if route in rows:
+            columns = {c for r in rows[route] for c in r} & _EXTRA_MEASURES
+            return {"routes": [], "data": {c: {"alias": c} for c in sorted(columns)}}
+        return _fake_request(endpoint, params)
+
+    return _request
+
+
+def _assert_tidy_dtypes(frame: pd.DataFrame, dims: list[str]) -> None:
+    """Check the exact tidy columns, their order and dtypes."""
+    assert list(frame.columns) == ["date", *dims, "value", "unit"]
+    assert frame["date"].dtype == "datetime64[ns]"
+    for col in dims:
+        assert frame[col].dtype == "string", col
+    assert frame["value"].dtype == "float64"
+    assert frame["unit"].dtype == "string"

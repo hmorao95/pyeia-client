@@ -2,7 +2,10 @@
 Public package interface for :mod:`eia_api`.
 
 This package wraps the U.S. Energy Information Administration (EIA) API v2. The
-implementation lives in :mod:`eia_api.core`; the names most callers need are
+implementation lives in :mod:`eia_api.client` (the clients),
+:mod:`eia_api.models` (:class:`~eia_api.models.Route`), :mod:`eia_api.query`,
+:mod:`eia_api.frames`, :mod:`eia_api.incremental`, :mod:`eia_api.exceptions`
+and :mod:`eia_api.cli` (the command line); the names most callers need are
 re-exported here so that a simple ``from eia_api import EIA`` is enough to get
 started.
 
@@ -19,6 +22,11 @@ Exports:
 
 from __future__ import annotations
 
-from eia_api.core import EIA, RATE_LIMIT, AsyncEIA, Route, main
+from eia_api.cli import main
+from eia_api.client import EIA, RATE_LIMIT, AsyncEIA
+from eia_api.models import Route
+
+#: The package version (also in pyproject.toml and CITATION.cff).
+__version__ = "0.6.0"
 
 __all__ = ["EIA", "RATE_LIMIT", "AsyncEIA", "Route", "main"]
