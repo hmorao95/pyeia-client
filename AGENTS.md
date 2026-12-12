@@ -58,6 +58,15 @@ uv run pytest                                           # also checks pyproject 
 `uv run pytest` also enforces test coverage >= 92% (`fail_under` in
 `[tool.coverage.report]`).
 
+`uvx pre-commit run --all-files` runs the hooks in `.pre-commit-config.yaml`
+(install them once with `uvx pre-commit install`). Besides ruff, codespell and
+mypy, they validate `pyproject.toml` (validate-pyproject), check that
+`uv.lock` matches it (uv-lock) and check the workflows (zizmor, actionlint,
+check-github-workflows). mypy runs through `uv run` at the locked version;
+every other hook is pinned to a commit SHA. Update them with
+`uvx pre-commit autoupdate --freeze`, then set ruff and codespell back to the
+versions in `uv.lock` if it moved them past those.
+
 Do not weaken the gate to make it pass. Fix the code, or if a rule is genuinely
 wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 
@@ -113,6 +122,35 @@ author e-mail is the GitHub no-reply address), and keep the README "Data and
 terms" section true: the MIT License covers the code only, EIA's public-domain
 terms, credit line and API terms of service are stated, and nothing that EIA's
 terms forbid redistributing is committed or shipped in the package.
+
+## Writing for human readers
+
+- Code comments, docstrings, docs, changelog entries, commit messages and PR
+  descriptions are read later by someone who was not in the session that
+  produced them. Write them for that reader.
+- Base public text on the final code and on facts you checked. Lead with the
+  behaviour a user sees, or the problem being fixed, then the implementation.
+  Spell functions, files and parameters exactly as the code does.
+- Leave out discarded approaches, intermediate edits, the tools and local
+  commands used, branch or draft status and the session's history, unless the
+  reader needs them to follow the change.
+- A PR description says what changed and why. It does not list the checks CI
+  runs; it does mention what CI cannot show, such as a run against the live
+  API or a decision about the source's data terms.
+- Keep existing comments that are still useful; change them only when the
+  change makes them wrong.
+- Before finishing, reread each text you changed as a reader without the
+  session's context.
+
+## Code review
+
+- Review thoroughly: report bugs, regressions, missing or weak tests, unclear
+  code, needless complexity and departures from this guide.
+- Number the findings and order them from most to least severe. Cite the file
+  and line for each, and say whether it blocks the merge.
+- Review the change itself: leave pre-existing problems in code it does not
+  touch out of it, and do not hold human authors to rules meant only for
+  agents (committing as the repo owner, for example).
 
 ## Git and releases
 

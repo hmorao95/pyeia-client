@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- Maintenance: pre-commit hooks are pinned to commit SHAs and also check
+  `pyproject.toml`, `uv.lock` and the GitHub workflows; `.gitattributes`
+  (text stored with LF endings), `.editorconfig`, a pull-request template
+  and "Writing for human readers" and "Code review" sections in `AGENTS.md`
+  are added. The mypy hook now runs through `uv run`, against the project's
+  environment. No change to the package.
+
+### Security
+
+- GitHub Actions are pinned to commit SHAs, checkouts no longer keep the
+  token, workflows get a read-only token by default (the Pages deploy job
+  alone can write), and Dependabot waits seven days before proposing a
+  new release.
+
 ## [0.6.0] - 2026-12-06
 
 ### Changed
