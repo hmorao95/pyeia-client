@@ -13,9 +13,22 @@ CSV/Excel/Parquet/JSON export, incremental updates and a python-fire CLI.
 
 Layout:
 
-- `src/eia_api/`: the package (`core.py` is the whole implementation;
-  `__init__.py` re-exports; `__main__.py` enables `python -m`).
-- `tests/`: network-mocked pytest suite (no API calls).
+- `src/eia_api/`: the package.
+  - `__init__.py` re-exports the public names and defines `__version__`.
+  - `client.py`: the `EIA` and `AsyncEIA` clients, `RATE_LIMIT` and key
+    redaction; the only module that makes HTTP requests.
+  - `models.py`: the `Route` record.
+  - `query.py`: route paths, `/data` parameters and the sort order.
+  - `frames.py`: route and column listings, rows, dates and the tidy shape.
+  - `incremental.py`: helpers for `update_csv`.
+  - `exceptions.py`: wrapkit's `RateLimitError`, re-exported.
+  - `cli.py`: the Fire CLI, `main()` and `cli()`, the console-script entry
+    point (`pyeia-client = "eia_api.cli:cli"`).
+  - `__main__.py` enables `python -m eia_api`.
+  `client` may import the helper modules, never `cli`.
+- `tests/`: network-mocked pytest suite (no API calls), one
+  `test_<module>.py` per module, the synthetic API in `tests/fakes.py` and
+  fixtures in `tests/conftest.py`.
 - `outputs/`: default destination for CLI extracts (contents gitignored).
 
 ## Setup
@@ -52,7 +65,7 @@ uv run codespell src tests README.md CHANGELOG.md
 uv run deptry src
 uv run interrogate -c pyproject.toml src tests         # docstring coverage >= 95%
 uv run mypy                                             # strict
-uv run pytest                                           # also checks pyproject == CITATION
+uv run pytest                                           # also checks pyproject == CITATION == __version__
 ```
 
 `uv run pytest` also enforces test coverage >= 92% (`fail_under` in
@@ -102,9 +115,10 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 ## Tests
 
 - Never hit the network. Feed a synthetic API by monkeypatching `EIA._request`,
-  or stub `session.get` with a fake response. See the `client` fixture and
-  `_fake_request` in `tests/test_eia_api.py`.
-- CLI tests drive fire directly: `fire.Fire(cli, command=[...])`.
+  or stub `session.get` with a fake response. See the `client` fixture in
+  `tests/conftest.py` and `_fake_request` in `tests/fakes.py`.
+- CLI tests drive fire directly: `fire.Fire(cli, command=[...])`; tests that
+  build the default client patch `eia_api.cli.EIA`.
 - Add tests for every new behavior; keep coverage healthy.
 
 ## Dependencies
@@ -160,10 +174,13 @@ terms forbid redistributing is committed or shipped in the package.
 - **Releasing** (SemVer): after merging to `main`,
   1. move the `[Unreleased]` changelog items under a new `## [X.Y.Z] - <date>`
      section and update the compare links at the bottom;
-  2. bump the version in **`pyproject.toml`**, **`CITATION.cff`**, the README
-     citation line, and **`uv.lock`** (`uv lock`);
+  2. bump the version in **`pyproject.toml`**, **`src/eia_api/__init__.py`**,
+     **`CITATION.cff`**, the README citation line, and **`uv.lock`**
+     (`uv lock`);
   3. commit, push, wait for CI;
   4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
 - The package is published to PyPI as `pyeia-client`: a published GitHub release
   triggers `.github/workflows/publish.yml` (uv build + `uv publish` via PyPI
-  Trusted Publishing, no token). The workflow can also be run by hand.
+  Trusted Publishing, no token), after checking that the tag,
+  `pyproject.toml`, `CITATION.cff` and `__version__` agree. The workflow can
+  also be run by hand.

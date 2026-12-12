@@ -1,14 +1,10 @@
 """
-Module entry point enabling ``python -m eia_api``.
+Run the command-line interface as ``python -m eia_api``.
 
-Running the package as a module simply delegates to :func:`eia_api.core.main`,
-which launches the Fire-generated command-line interface. This mirrors the
-``pyeia-client`` console script installed via the project's entry points.
+The ``pyeia-client`` console script runs the same :func:`eia_api.cli.cli`.
 """
 
-from __future__ import annotations
-
-from eia_api.core import main
+from eia_api.cli import cli
 
 if __name__ == "__main__":
-    main()
+    cli()

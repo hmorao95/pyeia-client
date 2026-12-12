@@ -1,15 +1,18 @@
 API reference
 =============
 
-Clients
--------
+Every name below is also importable from :mod:`eia_api` itself
+(``from eia_api import EIA``).
 
-.. autoclass:: eia_api.EIA
+Clients (``eia_api.client``)
+----------------------------
+
+.. autoclass:: eia_api.client.EIA
    :members:
    :undoc-members:
    :show-inheritance:
 
-.. autoclass:: eia_api.AsyncEIA
+.. autoclass:: eia_api.client.AsyncEIA
    :members:
    :undoc-members:
    :show-inheritance:
@@ -17,20 +20,36 @@ Clients
 Constants
 ---------
 
-.. data:: eia_api.RATE_LIMIT
+.. data:: eia_api.client.RATE_LIMIT
 
    The request limit both clients enforce, a ``wrapkit.http.RateLimit``: 2
    requests per second. EIA publishes no number, so this is the client's
    choice. ``requests_per_second`` may be lower, never higher; a higher value
    raises ``wrapkit.http.RateLimitError``.
 
-Data objects
-------------
+Data objects (``eia_api.models``)
+---------------------------------
 
-.. autoclass:: eia_api.Route
+.. autoclass:: eia_api.models.Route
    :no-members:
 
-Command line
-------------
+Helper modules
+--------------
 
-.. autofunction:: eia_api.main
+These modules hold the clients' pure helpers (no HTTP); their functions are
+private.
+
+.. automodule:: eia_api.query
+
+.. automodule:: eia_api.frames
+
+.. automodule:: eia_api.incremental
+
+.. automodule:: eia_api.exceptions
+
+Command line (``eia_api.cli``)
+------------------------------
+
+.. autofunction:: eia_api.cli.cli
+
+.. autofunction:: eia_api.cli.main

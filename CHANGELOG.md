@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Code moved to the standard wrapper layout: `core.py` is split into
+  `client.py` (`EIA`, `AsyncEIA`, `RATE_LIMIT`), `models.py` (`Route`),
+  `query.py` (request parameters), `frames.py` (DataFrames and the tidy shape),
+  `incremental.py` (`update_csv` helpers), `exceptions.py` (wrapkit's
+  `RateLimitError`) and `cli.py` (the Fire CLI). The console script now
+  targets `eia_api.cli:cli`, and `eia_api.__version__` gives the version.
+  Public imports from `eia_api` and the `pyeia-client` command are unchanged.
 - Maintenance: pre-commit hooks are pinned to commit SHAs and also check
   `pyproject.toml`, `uv.lock` and the GitHub workflows; `.gitattributes`
   (text stored with LF endings), `.editorconfig`, a pull-request template
