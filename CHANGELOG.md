@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-14
+
 ### Security
 
 - Requires wrapkit 0.5 (was 0.4.0 or later), which carries wrapkit 0.4.1's
@@ -372,7 +374,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   interrogate (docstring coverage), codespell, pre-commit hooks, and GitHub
   Actions CI and publish workflows.
 
-[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/hmorao95/pyeia-client/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hmorao95/pyeia-client/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hmorao95/pyeia-client/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hmorao95/pyeia-client/compare/v0.4.3...v0.5.0

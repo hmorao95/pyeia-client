@@ -537,7 +537,7 @@ notes.
 If you use this wrapper in your work, please cite it (see
 [CITATION.cff](https://github.com/hmorao95/pyeia-client/blob/main/CITATION.cff); GitHub renders a "Cite this repository" button):
 
-> Morão, H. (2026). *pyeia-client* (v0.7.0) [Software].
+> Morão, H. (2026). *pyeia-client* (v0.7.1) [Software].
 > https://github.com/hmorao95/pyeia-client
 
 Credit the data as set out in [Data and terms](https://github.com/hmorao95/pyeia-client#data-and-terms).
