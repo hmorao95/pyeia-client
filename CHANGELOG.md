@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- `EIA` and `AsyncEIA` are built on wrapkit's `BaseClient` and
+  `AsyncBaseClient` (`wrapkit.client`, wrapkit 0.7), which now provide the
+  session handling, the User-Agent, the timeout, the throttle (still
+  `RATE_LIMIT`, one budget for both clients), the retries and the masking of
+  the key in log records and transport errors. The constructors, methods,
+  return values, exceptions and their messages, log lines and the CLI are
+  unchanged; responses are still never stored on disk. Small differences:
+  - `repr()` says whether a key is set and shows the timeout, for example
+    `EIA(api_key=set, timeout=60.0)`;
+  - the package's browser-like User-Agent is sent with each request instead
+    of being set on the session the client makes (whose `headers` now hold
+    requests' default); a `session` (or async `client`) passed in that sets
+    its own User-Agent keeps it, and its headers are still never modified,
+    but one that does not now sends the package's instead of
+    `python-requests/...` or `python-httpx/...`;
+  - `EIA` can be used as a context manager and has `close()`, which closes a
+    session it created; `session` is now a read-only property, and both
+    clients gain `user_agent`, `retries` and `base_url` attributes
+    (`AsyncEIA` also a `session` property);
+  - `AsyncEIA` creates its `httpx.AsyncClient` (which follows redirects)
+    with the object instead of on first use, and once closed by `aclose()` or
+    `async with` the object cannot send again (it used to open a new client).
 - Require wrapkit 0.7 (`wrapkit>=0.7,<0.8`).
 - Require wrapkit 0.6 (`wrapkit>=0.6,<0.7`), whose `write_frame`
   refuses Excel output to a `.xls` name instead of writing an `.xlsx`

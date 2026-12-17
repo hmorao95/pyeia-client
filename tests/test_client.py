@@ -415,6 +415,61 @@ def test_caller_session_headers_left_untouched() -> None:
     assert dict(session.headers) == before
 
 
+@pytest.mark.parametrize(
+    ("agent", "expected"),
+    [("my-proxy-agent/2.0", "my-proxy-agent/2.0"), (None, client_module._USER_AGENT)],
+)
+def test_user_agent_on_a_callers_session(
+    monkeypatch: pytest.MonkeyPatch, agent: str | None, expected: str
+) -> None:
+    """A caller's User-Agent is sent; requests' own is replaced by the package's."""
+    session = requests.Session()
+    if agent is not None:
+        session.headers["User-Agent"] = agent
+    sent: list[str | bytes] = []
+
+    def _fake_send(prepared: requests.PreparedRequest, **_k: Any) -> _FakeResponse:
+        sent.append(prepared.headers["User-Agent"])
+        return _FakeResponse({"response": {}})
+
+    monkeypatch.setattr(session, "send", _fake_send)
+    eia = EIA(api_key="k", session=session)
+    eia._request("electricity", eia._params())
+    assert sent == [expected]
+
+
+def test_repr_hides_the_key() -> None:
+    """``repr`` says whether a key is set and shows the timeout."""
+    assert (
+        repr(EIA(api_key="secret-key-1234", timeout=5)) == "EIA(api_key=set, timeout=5)"
+    )
+    aeia = client_module.AsyncEIA(api_key="secret-key-1234")
+    assert repr(aeia) == "AsyncEIA(api_key=set, timeout=60.0)"
+    asyncio.run(aeia.aclose())
+
+
+def test_own_session_is_closed() -> None:
+    """A session the client made is closed with it; a caller's is not."""
+    closed: list[str] = []
+    with EIA(api_key="k") as eia:
+        eia.session.close = lambda: closed.append("own")  # type: ignore[method-assign]
+    session = requests.Session()
+    session.close = lambda: closed.append("caller")  # type: ignore[method-assign]
+    with EIA(api_key="k", session=session):
+        pass
+    assert closed == ["own"]
+
+
+def test_key_assigned_later_is_masked(caplog: pytest.LogCaptureFixture) -> None:
+    """A key set after construction is registered with the redaction filter."""
+    eia = EIA(api_key=None)
+    eia.api_key = "late-canary-key-987"
+    with caplog.at_level(logging.DEBUG, logger="eia_api"):
+        logging.getLogger("eia_api").debug("key %s", "late-canary-key-987")
+    assert eia.api_key == "late-canary-key-987"
+    assert "late-canary-key-987" not in caplog.text
+
+
 # --------------------------------------------------------------------------- #
 # Async client
 # --------------------------------------------------------------------------- #
@@ -427,7 +482,24 @@ def test_async_api_alias() -> None:
 
 def test_async_owns_client_by_default() -> None:
     """A client created without an httpx client owns (and will close) one."""
-    assert client_module.AsyncEIA(api_key="k")._owns_client is True
+    eia = client_module.AsyncEIA(api_key="k")
+    owned = eia.session
+    asyncio.run(eia.aclose())
+    assert owned.is_closed
+
+
+def test_async_callers_client_is_left_open() -> None:
+    """A caller's httpx client is never closed by the object."""
+    client = httpx.AsyncClient()
+
+    async def _run() -> None:
+        """Enter and leave the context, then close the client ourselves."""
+        async with client_module.AsyncEIA(api_key="k", client=client) as eia:
+            assert eia.session is client
+        assert not client.is_closed
+        await client.aclose()
+
+    asyncio.run(_run())
 
 
 def test_async_aclose_without_client_is_noop() -> None:
@@ -438,7 +510,7 @@ def test_async_aclose_without_client_is_noop() -> None:
 def test_async_default_client_sends_package_user_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The lazily-created httpx client sends the package User-Agent too."""
+    """The httpx client the object creates sends the package User-Agent too."""
     eia = client_module.AsyncEIA(api_key="k")
     sent: list[str] = []
 
@@ -449,12 +521,12 @@ def test_async_default_client_sends_package_user_agent(
         sent.append(request.headers["User-Agent"])
         return httpx.Response(200, json={"response": {}}, request=request)
 
-    # Patch the class's ``send`` because the client is only built inside
-    # ``_request``; ``get`` still merges the client headers into the request.
+    # Patch the class's ``send``; ``get`` still merges the client and request
+    # headers into the request, as on the wire.
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Make one request, then close the client the request created."""
+        """Make one request, then close the client the object created."""
         await eia._request("electricity", eia._params())
         await eia.aclose()
 
@@ -766,7 +838,7 @@ def test_redaction_masks_registered_key_outside_urls(
 def test_short_keys_are_not_registered() -> None:
     """A tiny key is not masked as plain text, which would mangle other words."""
     EIA(api_key="k")
-    assert "k" not in client_module._REDACT_FILTER.secrets
+    assert "k" not in EIA._redact.secrets
 
 
 def test_get_data_default_shape_unchanged_by_new_options(client: EIA) -> None:
@@ -1217,8 +1289,8 @@ def test_rate_limit_constant() -> None:
 def test_default_and_none_rate_is_the_limit(cls: type[Any], rate: float | None) -> None:
     """The default, ``None`` and ``0`` all mean the limit's rate: never unthrottled."""
     eia = cls(api_key="k", requests_per_second=rate)
-    assert eia._throttler.interval == pytest.approx(client_module.RATE_LIMIT.interval)
-    assert cls(api_key="k")._throttler.interval == pytest.approx(0.5)
+    assert eia._throttle.interval == pytest.approx(client_module.RATE_LIMIT.interval)
+    assert cls(api_key="k")._throttle.interval == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
@@ -1232,16 +1304,16 @@ def test_faster_rate_raises(cls: type[Any]) -> None:
 def test_slower_rate_is_kept(cls: type[Any]) -> None:
     """A rate below the limit is honoured as given."""
     eia = cls(api_key="k", requests_per_second=0.25)
-    assert eia._throttler.interval == pytest.approx(4.0)
+    assert eia._throttle.interval == pytest.approx(4.0)
 
 
 def test_sync_and_async_share_one_budget(clock: _Clock) -> None:
     """Every client in the process draws on the api.eia.gov budget."""
     first = EIA(api_key="k")
     second = client_module.AsyncEIA(api_key="k")
-    assert first._throttler._state is second._throttler._state
-    first._throttler.wait()
-    asyncio.run(second._throttler.await_turn())  # must wait for the sync request
+    assert first._throttle._state is second._throttle._state
+    first._throttle.wait()
+    asyncio.run(second._throttle.await_turn())  # must wait for the sync request
     assert clock.sleeps == [pytest.approx(0.5)]
 
 
@@ -1285,7 +1357,7 @@ def test_sync_paging_waits_before_every_page(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(eia.session, "get", _fake_get)
     monkeypatch.setattr(
-        eia._throttler, "wait", lambda: waits.__setitem__("n", waits["n"] + 1)
+        eia._throttle, "wait", lambda: waits.__setitem__("n", waits["n"] + 1)
     )
     eia.get_data(_ROUTE, data="price", length=1)
     assert gets["n"] > 2  # several pages
@@ -1321,7 +1393,7 @@ def test_sync_retry_waits_on_throttle_and_retry_after(
         _StatusResponse(200, {"response": {"ok": 1}}, {}),
     ]
     waits = {"n": 0}
-    real_wait = eia._throttler.wait
+    real_wait = eia._throttle.wait
 
     def _counting_wait() -> None:
         """Count the throttle wait, then do it."""
@@ -1329,7 +1401,7 @@ def test_sync_retry_waits_on_throttle_and_retry_after(
         real_wait()
 
     monkeypatch.setattr(eia.session, "get", lambda *a, **k: answers.pop(0))
-    monkeypatch.setattr(eia._throttler, "wait", _counting_wait)
+    monkeypatch.setattr(eia._throttle, "wait", _counting_wait)
     assert eia._request("electricity", eia._params()) == {"ok": 1}
     assert waits["n"] == 2
     assert clock.sleeps == [pytest.approx(90.0)]  # not cut short
