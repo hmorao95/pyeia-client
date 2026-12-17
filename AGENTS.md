@@ -93,9 +93,19 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
   import annotations` is on.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
   `EM`). User-facing messages are fine.
-- **HTTP**: every request goes through the single `EIA._request` choke point,
-  which handles the API's top-level `error` field. Tests mock that
-  method (or `session.get`); never hit the network in tests.
+- **HTTP**: `EIA` and `AsyncEIA` derive from wrapkit's `BaseClient` and
+  `AsyncBaseClient`, which own the session (or httpx client), the User-Agent,
+  the timeout, the throttle (`RATE_LIMIT` under the `api.eia.gov` key, one
+  budget for both clients), the retries and the masking of the `api_key`
+  query parameter. The settings both share are class attributes of
+  `_EIABase` (`force_user_agent = False`, so a caller's session keeps its
+  own User-Agent; each `__init__` sets `user_agent` to the browser-like
+  `_USER_AGENT`). Every request goes through the single `EIA._request` choke
+  point, which calls `_send`; the hooks keep the API's behaviour:
+  `_resolve_key` falls back to `EIA_API_KEY` for a missing or empty key,
+  `_check` accepts every answer and `_decode_json` raises for the API's
+  top-level `error` field before the HTTP status. Tests mock `_request` (or
+  `session.get`); never hit the network in tests.
 - **Secrets**: the API key is never logged or written to a file. Keep it that
   way.
 - **No response cache**: the package keeps no copy of API answers on disk;
@@ -106,7 +116,7 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
   `update_csv`, `--out`).
 - **Line length**: formatter targets 88; `E501` allows up to 150.
 - **Imports**: fire is imported lazily (inside wrapkit's CLI helpers) on purpose.
-- **Shared plumbing**: logging and redaction, the throttle,
+- **Shared plumbing**: the HTTP client base classes, logging and redaction, the throttle,
   tidy/polars helpers, incremental updates, writers and Fire helpers come from
   [wrapkit](https://github.com/hmorao95/wrapkit), installed from PyPI within
   the range set in `pyproject.toml`. Fix shared bugs there, release it, then
@@ -116,7 +126,9 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 
 - Never hit the network. Feed a synthetic API by monkeypatching `EIA._request`,
   or stub `session.get` with a fake response. See the `client` fixture in
-  `tests/conftest.py` and `_fake_request` in `tests/fakes.py`.
+  `tests/conftest.py` and `_fake_request` in `tests/fakes.py`. `conftest.py`
+  loads `wrapkit.testing` for a fresh throttle history
+  (`wrapkit_fresh_throttles`).
 - CLI tests drive fire directly: `fire.Fire(cli, command=[...])`; tests that
   build the default client patch `eia_api.cli.EIA`.
 - Add tests for every new behavior; keep coverage healthy.

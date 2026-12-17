@@ -57,24 +57,15 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload  # Typing hel
 import httpx  # Async HTTP client backing :class:`AsyncEIA`.
 import pandas as pd  # The core tabular data type used throughout the module.
 import requests  # HTTP client for calling the EIA REST API.
-from wrapkit.http import (  # Request limit, throttles and retries.
-    AsyncThrottle,
-    RateLimit,
-    Throttle,
-    aget_with_retries,
-    get_with_retries,
-)
+from wrapkit.client import AsyncBaseClient, BaseClient  # Session, throttle, retries.
+from wrapkit.http import RateLimit  # The request limit.
 from wrapkit.incremental import (  # Shared new/revised-row logic.
     read_existing,
     select_new,
     upsert,
 )
 from wrapkit.io import write_frame  # Shared CSV/Excel/Parquet/JSON writer.
-from wrapkit.log import (  # Shared logging and key redaction.
-    RedactFilter,
-    loggable,
-    package_logger,
-)
+from wrapkit.log import package_logger  # The package logger.
 
 from eia_api.frames import (
     _LABEL_COLUMN,
@@ -91,10 +82,12 @@ from eia_api.query import _encode_data_params, _norm_route, _total_sort
 if TYPE_CHECKING:
     # Imported only for type checking to keep the runtime import graph small;
     # these names are used purely in annotations.
+    import logging
     from collections.abc import Iterable, Mapping, Sequence
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
     import polars as pl
+    from wrapkit.log import RedactFilter
 
 
 # Root of the versioned API. Every route path is appended to this base, and the
@@ -128,12 +121,15 @@ _MAX_LENGTH = 5000
 _ENV_KEY = "EIA_API_KEY"
 
 # Some EIA endpoints reject requests lacking a browser-like User-Agent, so every
-# HTTP session or client this package creates sends this one, to avoid being
-# served an error page instead of JSON. Caller-supplied sessions are left as-is.
+# request sends this one, to avoid being served an error page instead of JSON,
+# unless a caller's session or httpx client sets a User-Agent of its own.
 _USER_AGENT = (
     "Mozilla/5.0 (compatible; pyeia-client-wrapper/1.0; "
     "+https://github.com/hmorao95/pyeia-client)"
 )
+
+# Default per-request timeout in seconds.
+_TIMEOUT = 60.0
 
 # The package logger. As a library it only emits records; nothing is printed
 # until an application (or the CLI, see ``_configure_logging``) attaches a
@@ -141,57 +137,26 @@ _USER_AGENT = (
 _log = package_logger("eia_api")
 
 
-# The key travels in the query string, and both HTTP clients log full URLs
-# (urllib3 at DEBUG, httpx at INFO). One filter for the process masks any
-# ``api_key=<value>`` and every key a client uses (see ``_register_secret``) on
-# those loggers and on the package logger. Records are never dropped.
-_REDACT_FILTER = RedactFilter(["api_key"]).install("eia_api")
-
-
-def _register_secret(api_key: str | None) -> None:
+def _redacted(exc: Exception, redact: RedactFilter) -> Exception:
     """
-    Register an API key with the redaction filter.
-
-    Args:
-        api_key (str | None): The key to scrub from logs; ``None`` or a key
-            shorter than eight characters is ignored (the URL pattern still
-            masks it).
-    """
-    _REDACT_FILTER.register(api_key)
-
-
-def _loggable(params: Sequence[tuple[str, str]]) -> str:
-    """
-    Render request parameters for a log line, without the API key.
-
-    Args:
-        params (Sequence[tuple[str, str]]): Request parameters as (name, value)
-            pairs, possibly including ``api_key``.
-
-    Returns:
-        str: ``name=value`` pairs joined by ``&``, with ``api_key`` left out.
-    """
-    return loggable(params, ["api_key"])
-
-
-def _redacted(exc: Exception) -> Exception:
-    """
-    Copy an HTTP error with the API key masked in its message.
+    Copy an HTTP status error with the API key masked in its message.
 
     The messages of ``requests`` and ``httpx`` errors quote the request URL,
     whose query string carries the key; the CLI prints that message and a
     traceback would show it. Raise the copy ``from None`` so the original
-    (and its text) stays out of tracebacks.
+    (and its text) stays out of tracebacks. (wrapkit masks transport errors
+    the same way; this covers ``raise_for_status``.)
 
     Args:
         exc (Exception): A ``requests.RequestException`` or ``httpx.HTTPError``.
+        redact (RedactFilter): The client's filter, which knows the key.
 
     Returns:
         Exception: An error of the same type where it can be rebuilt from a
         message (otherwise ``requests.RequestException`` or
         ``httpx.HTTPError``), with the key masked.
     """
-    text = _REDACT_FILTER.redact(str(exc))
+    text = redact.redact(str(exc))
     fallback = (
         httpx.HTTPError
         if isinstance(exc, httpx.HTTPError)
@@ -203,7 +168,132 @@ def _redacted(exc: Exception) -> Exception:
         return fallback(text)
 
 
-class EIA:
+class _EIABase:
+    """
+    The settings and hooks the sync and async clients share.
+
+    The class attributes are the settings wrapkit's
+    :class:`~wrapkit.client.BaseClient` and
+    :class:`~wrapkit.client.AsyncBaseClient` read: the API root, the timeout,
+    :data:`RATE_LIMIT` under the ``api.eia.gov`` throttle key (one budget for
+    every client, sync and async), the package logger, ``EIA_API_KEY`` and the
+    ``api_key`` query parameter, masked in every log record (urllib3 and httpx
+    log full URLs) and in transport errors. wrapkit's default request log line
+    is the client's own: ``GET <endpoint> <params without the key>``.
+
+    The hooks keep the EIA API's behaviour: the key is read from
+    ``EIA_API_KEY`` when none (or an empty one) is given (``_resolve_key``),
+    and every answer is read by ``_decode_json``, which surfaces the API's
+    top-level ``error`` field before the HTTP status (``_check`` accepts every
+    answer).
+    """
+
+    distribution: ClassVar[str] = "pyeia-client"
+    project_url: ClassVar[str] = "https://github.com/hmorao95/pyeia-client"
+    default_base_url: ClassVar[str] = _BASE_URL
+    default_timeout: ClassVar[float] = _TIMEOUT
+    rate_limit: ClassVar[RateLimit | None] = RATE_LIMIT
+    throttle_key: ClassVar[str | None] = _HOST
+    logger: ClassVar[logging.Logger] = _log
+    error_class: ClassVar[type[Exception]] = RuntimeError
+    key_env: ClassVar[str | tuple[str, ...]] = _ENV_KEY
+    key_params: ClassVar[tuple[str, ...]] = ("api_key",)
+    # Answers are read with the encoding requests or httpx choose, as before.
+    response_encoding: ClassVar[str | None] = None
+    # A caller's session that sets its own User-Agent keeps it, as before.
+    force_user_agent: ClassVar[bool] = False
+
+    # Set by wrapkit's base classes.
+    _api_key: str | None
+    _redact: ClassVar[RedactFilter]
+
+    @property
+    def api_key(self) -> str | None:
+        """
+        The EIA API key, or ``None`` when there is none.
+
+        Assigning a key registers it with the redaction filter, so a key set
+        after construction is masked too.
+
+        Returns:
+            str | None: The key.
+        """
+        return self._api_key
+
+    @api_key.setter
+    def api_key(self, value: str | None) -> None:
+        """
+        Set the key and register it with the redaction filter.
+
+        Args:
+            value (str | None): The new key, or ``None`` for none.
+        """
+        self._api_key = value
+        self._redact.register(value)
+
+    def _resolve_key(self, api_key: str | None) -> str | None:  # ruff: ignore[no-self-use] - a wrapkit hook
+        """
+        Return the key to use: the one given, else ``EIA_API_KEY``.
+
+        Unlike wrapkit's default, an empty ``api_key`` also falls back to the
+        environment, and the key is used as given (not stripped), as before.
+        A missing key is reported by the first call that needs one.
+
+        Args:
+            api_key (str | None): The ``api_key`` argument.
+
+        Returns:
+            str | None: The key, or ``None`` (or ``""``) for none.
+        """
+        return api_key or os.environ.get(_ENV_KEY)
+
+    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
+        """
+        Accept every answer: ``_decode_json`` reads it.
+
+        EIA reports a bad key or an unknown route in a top-level ``error``
+        field, often with a 200 or 403, so the body is read before the status.
+
+        Args:
+            resp (requests.Response | httpx.Response): The answer.
+            label (str): The endpoint.
+        """
+        del resp, label
+
+    def _decode_json(
+        self, resp: requests.Response | httpx.Response, label: str
+    ) -> dict[str, Any]:
+        """
+        Return an answer's ``response`` object, or raise for an error.
+
+        Args:
+            resp (requests.Response | httpx.Response): The answer.
+            label (str): The endpoint.
+
+        Returns:
+            dict[str, Any]: The decoded ``response`` object from the payload.
+
+        Raises:
+            RuntimeError: If the API returns an ``error`` field.
+        """
+        del label
+        payload = resp.json()
+        # EIA signals a bad key, unknown route, etc. with a top-level "error"
+        # (often alongside a 200/403), so surface that before raise_for_status.
+        if isinstance(payload, dict) and payload.get("error"):
+            msg = f"EIA API error: {payload['error']} (code {payload.get('code')})"
+            raise RuntimeError(self._redact.redact(msg))
+        try:
+            resp.raise_for_status()
+        except (requests.RequestException, httpx.HTTPError) as exc:
+            # The message quotes the URL, key included; mask it.
+            error = _redacted(exc, self._redact)
+            raise error from None
+        response: dict[str, Any] = payload["response"]
+        return response
+
+
+class EIA(_EIABase, BaseClient):
     """
     Client for browsing and downloading data from the EIA API v2.
 
@@ -228,11 +318,15 @@ class EIA:
             throttle cannot be turned off, and every client in the process
             shares one budget.
         session (requests.Session | None): Optional pre-configured session, for
-            example one already set up to route through a corporate proxy. When
-            omitted a fresh session is created and given the package's
-            browser-like User-Agent. A supplied session is used exactly as
-            passed, its headers untouched, so set its User-Agent yourself if the
-            API rejects ``python-requests``.
+            example one already set up to route through a corporate proxy; it
+            is never closed by the client. When omitted the client creates
+            (and closes) its own. Every request sends the package's
+            browser-like User-Agent unless the session sets one of its own;
+            a supplied session's headers are never modified.
+
+    The session, the User-Agent, the throttle and the retries come from
+    wrapkit's :class:`~wrapkit.client.BaseClient`; use the client as a context
+    manager, or call :meth:`close`, to close a session it created.
     """
 
     # The pair of column families that are *not* part of a row's identity: the
@@ -248,7 +342,7 @@ class EIA:
     def __init__(
         self,
         api_key: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = _TIMEOUT,
         requests_per_second: float | None = None,
         session: requests.Session | None = None,
     ) -> None:
@@ -257,8 +351,9 @@ class EIA:
 
         See the class docstring for a description of each argument. The
         constructor performs no network access; it only resolves the API key,
-        sets up the HTTP session and initialises the in-memory metadata memo. Only a session the constructor creates itself
-        gets the browser-like User-Agent; a caller's session keeps its headers.
+        sets up the HTTP session and throttle (wrapkit's ``BaseClient``) and
+        initialises the in-memory metadata memo. A caller's session keeps its
+        headers.
 
         Args:
             api_key (str | None): API key, or ``None`` to read ``EIA_API_KEY``.
@@ -266,29 +361,20 @@ class EIA:
             requests_per_second (float | None): Network-request rate, at most
                 that of :data:`RATE_LIMIT`; ``None`` for the limit's rate.
             session (requests.Session | None): Optional pre-built HTTP session,
-                used as-is; when ``None`` a new one with the package User-Agent
-                is created.
+                used as-is; when ``None`` the client creates its own.
         """
-        # Fall back to the environment when no key is passed; validation is
-        # deferred to the first network call so metadata-free use never trips.
-        self.api_key = api_key or os.environ.get(_ENV_KEY)
-        _register_secret(self.api_key)
-
-        self.timeout = timeout
-        if session is None:
-            session = requests.Session()
-            # Assign rather than ``setdefault``: a fresh session already carries
-            # requests' own ``python-requests/x.y`` User-Agent, so ``setdefault``
-            # would never apply ours. A caller's session is not modified.
-            session.headers["User-Agent"] = _USER_AGENT
-        self.session = session
-
-        # Client-side throttle between network requests; the first request
-        # never waits. RATE_LIMIT is a hard ceiling: a faster rate raises
+        # The key falls back to the environment (``_resolve_key``); validation
+        # is deferred to the first network call so metadata-free use never
+        # trips. RATE_LIMIT is a hard ceiling: a faster rate raises
         # RateLimitError here, and ``None`` means the limit's rate.
-        self._throttler = Throttle(
-            requests_per_second, _log, limit=RATE_LIMIT, key=_HOST
+        super().__init__(
+            api_key=api_key,
+            timeout=timeout,
+            requests_per_second=requests_per_second,
+            session=session,
         )
+        # The browser-like User-Agent some endpoints insist on.
+        self.user_agent = _USER_AGENT
 
         # In-memory memo of route metadata for the life of this client, so the
         # automatic data-column discovery in ``get_data`` does not repeat the
@@ -342,38 +428,13 @@ class EIA:
 
         Raises:
             RuntimeError: If the API returns an ``error`` field.
-        """
-        # The retry helper waits on the throttle before every attempt, retries
-        # 429/5xx answers and transport failures, and honours Retry-After.
-        _log.debug("GET %s %s", endpoint, _loggable(params))
-        try:
-            resp = get_with_retries(
-                self.session,
-                _BASE_URL + endpoint,
-                throttle=self._throttler,
-                logger=_log,
-                label=endpoint,  # never the URL: it holds the key
-                params=list(params),
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            # The message quotes the URL, key included; mask it.
-            error = _redacted(exc)
-            raise error from None
-        payload = resp.json()
-        # EIA signals a bad key, unknown route, etc. with a top-level "error"
-        # (often alongside a 200/403), so surface that before raise_for_status.
-        if isinstance(payload, dict) and payload.get("error"):
-            msg = f"EIA API error: {payload['error']} (code {payload.get('code')})"
-            raise RuntimeError(_REDACT_FILTER.redact(msg))
-        try:
-            resp.raise_for_status()
-        except requests.RequestException as exc:
-            error = _redacted(exc)
-            raise error from None
-
-        response: dict[str, Any] = payload["response"]
-        return response
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by _decode_json
+        # ``_send`` logs the request without the key, waits on the throttle
+        # before every attempt, retries 429/5xx answers and transport failures
+        # (honouring Retry-After) and masks the key in a transport error. The
+        # endpoint, never the URL (it holds the key), names the request.
+        resp = self._send("GET", endpoint, params=list(params))
+        return self._decode_json(resp, endpoint)
 
     def _params(self, extra: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
         """
@@ -1147,7 +1208,7 @@ class EIA:
         return changed
 
 
-class AsyncEIA:
+class AsyncEIA(_EIABase, AsyncBaseClient):
     """
     Async counterpart of :class:`EIA`, backed by ``httpx.AsyncClient``.
 
@@ -1175,14 +1236,19 @@ class AsyncEIA:
         requests_per_second (float | None): Network-request rate, at most that
             of :data:`RATE_LIMIT`; ``None`` (the default) for the limit's rate.
             A faster rate raises :class:`wrapkit.http.RateLimitError`.
-        client (httpx.AsyncClient | None): Optional pre-built async client. When
-            omitted one is created lazily and closed by :meth:`aclose`.
+        client (httpx.AsyncClient | None): Optional pre-built async client,
+            never closed by this object; a User-Agent it sets is kept. When
+            omitted one is created with the object and closed by
+            :meth:`aclose`.
+
+    The ``httpx`` client, the User-Agent, the throttle and the retries come
+    from wrapkit's :class:`~wrapkit.client.AsyncBaseClient`.
     """
 
     def __init__(
         self,
         api_key: str | None = None,
-        timeout: float = 60.0,
+        timeout: float = _TIMEOUT,
         requests_per_second: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
@@ -1196,36 +1262,15 @@ class AsyncEIA:
                 that of :data:`RATE_LIMIT`; ``None`` for the limit's rate.
             client (httpx.AsyncClient | None): Optional pre-built async client.
         """
-        self.api_key = api_key or os.environ.get(_ENV_KEY)
-        _register_secret(self.api_key)
-        self.timeout = timeout
         # Same limit and key as the sync client, so both share one budget.
-        self._throttler = AsyncThrottle(
-            requests_per_second, _log, limit=RATE_LIMIT, key=_HOST
+        super().__init__(
+            api_key=api_key,
+            timeout=timeout,
+            requests_per_second=requests_per_second,
+            session=client,
         )
-        # A caller-supplied client is never closed by us; a lazily-created one is.
-        self._client = client
-        self._owns_client = client is None
+        self.user_agent = _USER_AGENT
         self._meta_cache: dict[str, dict[str, Any]] = {}
-
-    async def __aenter__(self) -> AsyncEIA:  # ruff: ignore[non-self-return-type] - concrete class is fine
-        """
-        Enter the async context.
-
-        Returns:
-            AsyncEIA: This client, unchanged.
-        """
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        """Close the owned HTTP client when leaving the context."""
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        """Close the underlying HTTP client if this instance created it."""
-        if self._owns_client and self._client is not None:
-            await self._client.aclose()
-            self._client = None
 
     def _params(self, extra: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
         """
@@ -1272,38 +1317,9 @@ class AsyncEIA:
 
         Raises:
             RuntimeError: If the API returns an ``error`` field.
-        """
-        if self._client is None:
-            self._client = httpx.AsyncClient(headers={"User-Agent": _USER_AGENT})
-            self._owns_client = True
-        # The retry helper awaits the throttle before every attempt.
-        _log.debug("GET %s %s", endpoint, _loggable(params))
-        try:
-            resp = await aget_with_retries(
-                self._client,
-                _BASE_URL + endpoint,
-                throttle=self._throttler,
-                logger=_log,
-                label=endpoint,  # never the URL: it holds the key
-                params=list(params),
-                timeout=self.timeout,
-            )
-        except httpx.HTTPError as exc:
-            # The message quotes the URL, key included; mask it.
-            error = _redacted(exc)
-            raise error from None
-        payload = resp.json()
-        if isinstance(payload, dict) and payload.get("error"):
-            msg = f"EIA API error: {payload['error']} (code {payload.get('code')})"
-            raise RuntimeError(_REDACT_FILTER.redact(msg))
-        try:
-            resp.raise_for_status()
-        except httpx.HTTPError as exc:
-            error = _redacted(exc)
-            raise error from None
-
-        response: dict[str, Any] = payload["response"]
-        return response
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by _decode_json
+        resp = await self._send("GET", endpoint, params=list(params))
+        return self._decode_json(resp, endpoint)
 
     async def metadata(self, route: str = "") -> dict[str, Any]:
         """

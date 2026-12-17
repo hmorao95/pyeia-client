@@ -6,7 +6,6 @@ import logging
 from typing import TYPE_CHECKING
 
 import pytest
-import wrapkit.http
 
 from eia_api import EIA
 from eia_api import cli as cli_module
@@ -26,8 +25,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# wrapkit's fixtures: a fresh throttle history, fake sleeps, a temporary home.
+pytest_plugins = ["wrapkit.testing"]
+
+
 @pytest.fixture(autouse=True)
-def fresh_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+def fresh_throttle(wrapkit_fresh_throttles: None) -> None:
     """
     Give every test an empty shared throttle history.
 
@@ -36,9 +39,9 @@ def fresh_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
     wait.
 
     Args:
-        monkeypatch (pytest.MonkeyPatch): Restores the real registry afterwards.
+        wrapkit_fresh_throttles (None): wrapkit's fixture, which restores the
+            real registry afterwards.
     """
-    monkeypatch.setattr(wrapkit.http, "_SHARED", {})
 
 
 @pytest.fixture
