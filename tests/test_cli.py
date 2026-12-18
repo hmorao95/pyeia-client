@@ -1,48 +1,52 @@
-"""Tests for :mod:`eia_api.cli`: the Fire commands, logging and the entry point."""
+"""This module tests :mod:`eia_api.cli`: the Fire commands, logging and the entry point."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import inspect
-import logging
-import sys
-from typing import TYPE_CHECKING, Any
+import inspect  # For listing the CLI commands and their parameters
+import logging  # For log levels and the package logger
+import sys  # For the command-line arguments and streams
+from typing import TYPE_CHECKING, Any  # For type hints
 
-import fire
-import pandas as pd
-import pytest
+import fire  # For driving the CLI facade
+import pandas as pd  # For reading back the written files
+import pytest  # For fixtures, markers and raises
 
-from eia_api import EIA
-from eia_api import cli as cli_module
-from eia_api import client as client_module
-from tests.fakes import _ROUTE, _fake_request, _FakeResponse
+from eia_api import EIA  # For the client the CLI builds
+from eia_api import cli as cli_module  # For the CLI facade and entry points
+from eia_api import client as client_module  # For the API base URL
+from tests.fakes import (
+    _ROUTE,  # For the test route
+    _fake_request,  # For the synthetic API
+    _FakeResponse,  # For the canned response type
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
+    from collections.abc import Callable  # For the recorder's return type
+    from pathlib import Path  # For the temporary path type
 
 
 # --------------------------------------------------------------------------- #
 
 
 def test_cli_browse(cli: cli_module._Cli) -> None:
-    """The browse subcommand prints the child routes."""
+    """This function checks that the browse subcommand prints the child routes."""
     assert "electricity" in fire.Fire(cli, command=["browse"])
 
 
 def test_cli_facets(cli: cli_module._Cli) -> None:
-    """The facets subcommand prints the filtering dimensions."""
+    """This function checks that the facets subcommand prints the filtering dimensions."""
     out = fire.Fire(cli, command=["facets", "electricity/retail-sales"])
     assert "stateid" in out
 
 
 def test_cli_data_columns(cli: cli_module._Cli) -> None:
-    """The data-columns subcommand prints the value columns."""
+    """This function checks that the data-columns subcommand prints the value columns."""
     out = fire.Fire(cli, command=["data_columns", "electricity/retail-sales"])
     assert "price" in out
 
 
 def test_cli_facet_values(cli: cli_module._Cli) -> None:
-    """The facet-values subcommand prints the allowed values."""
+    """This function checks that the facet-values subcommand prints the allowed values."""
     out = fire.Fire(
         cli, command=["facet_values", "electricity/retail-sales", "stateid"]
     )
@@ -50,7 +54,7 @@ def test_cli_facet_values(cli: cli_module._Cli) -> None:
 
 
 def test_cli_get_data_prints(cli: cli_module._Cli) -> None:
-    """get_data prints a table containing the requested data."""
+    """This function checks that get_data prints a table containing the requested data."""
     out = fire.Fire(
         cli, command=["get_data", "electricity/retail-sales", "--data", "price"]
     )
@@ -58,7 +62,7 @@ def test_cli_get_data_prints(cli: cli_module._Cli) -> None:
 
 
 def test_cli_get_data_with_facets(cli: cli_module._Cli) -> None:
-    """get_data accepts a JSON facets mapping on the command line."""
+    """This function checks that get_data accepts a JSON facets mapping on the command line."""
     out = fire.Fire(
         cli,
         command=[
@@ -74,23 +78,23 @@ def test_cli_get_data_with_facets(cli: cli_module._Cli) -> None:
 
 
 class _Recorder:
-    """Stand-in client that records the facets the CLI passes on."""
+    """This class is a stand-in client that records the facets the CLI passes on."""
 
     def __init__(self, calls: list[object]) -> None:
-        """Keep the list that each call's ``facets`` is appended to."""
+        """This method keeps the list that each call's ``facets`` is appended to."""
         self.calls = calls
 
     def get_data(self, _route: str, **kwargs: object) -> pd.DataFrame:
-        """Record the facets and return an empty frame."""
+        """This method records the facets and returns an empty frame."""
         self.calls.append(kwargs["facets"])
         return pd.DataFrame()
 
     def to_csv(self, _path: str, **kwargs: object) -> None:
-        """Record the facets."""
+        """This method records the facets."""
         self.calls.append(kwargs["facets"])
 
     def update_csv(self, _path: str, **kwargs: object) -> pd.DataFrame:
-        """Record the facets and report no changed rows."""
+        """This method records the facets and reports no changed rows."""
         self.calls.append(kwargs["facets"])
         return pd.DataFrame()
 
@@ -115,7 +119,7 @@ class _Recorder:
 def test_cli_keeps_facet_codes_as_text(
     command: list[str], expected: dict[str, object]
 ) -> None:
-    """Facet codes keep their leading zeros, whichever way they are given."""
+    """This function checks that facet codes keep their leading zeros, whichever way they are given."""
     calls: list[object] = []
     cli = cli_module._Cli.__new__(cli_module._Cli)
     cli._eia = _Recorder(calls)  # type: ignore[assignment]
@@ -128,7 +132,7 @@ def test_cli_keeps_facet_codes_as_text(
 
 
 def test_cli_keeps_positional_and_writer_facet_codes(tmp_path: Path) -> None:
-    """Positional facets and the writers' facets keep leading zeros too."""
+    """This function checks that positional facets and the writers' facets keep leading zeros too."""
     calls: list[object] = []
     cli = cli_module._Cli.__new__(cli_module._Cli)
     cli._eia = _Recorder(calls)  # type: ignore[assignment]
@@ -143,7 +147,7 @@ def test_cli_keeps_positional_and_writer_facet_codes(tmp_path: Path) -> None:
 
 
 def test_every_command_with_facets_keeps_codes_as_text() -> None:
-    """Each command taking ``facets`` gets the leading-zero-safe parser."""
+    """This function checks that each command taking ``facets`` gets the leading-zero-safe parser."""
     cli_module._keep_codes_as_text()
     commands = [
         "get_data",
@@ -160,7 +164,7 @@ def test_every_command_with_facets_keeps_codes_as_text() -> None:
 
 
 def test_main_keeps_facet_codes_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The console entry point applies the facet handling itself."""
+    """This function checks that the console entry point applies the facet handling itself."""
     calls: list[object] = []
     monkeypatch.setattr(cli_module, "EIA", lambda: _Recorder(calls))
     monkeypatch.setattr(
@@ -181,7 +185,7 @@ def test_main_keeps_facet_codes_as_text(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_cli_get_data_out_writes(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """get_data --out writes a CSV and reports the destination."""
+    """This function checks that get_data --out writes a CSV and reports the destination."""
     out = tmp_path / "cli.csv"
     msg = fire.Fire(
         cli,
@@ -199,7 +203,7 @@ def test_cli_get_data_out_writes(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_get_data_out_xlsx(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """get_data --out with an .xlsx name writes a real Excel workbook."""
+    """This function checks that get_data --out with an .xlsx name writes a real Excel workbook."""
     out = tmp_path / "cli.xlsx"
     fire.Fire(
         cli,
@@ -216,7 +220,7 @@ def test_cli_get_data_out_xlsx(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_to_csv(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """The to_csv subcommand writes the file and reports it."""
+    """This function checks that the to_csv subcommand writes the file and reports it."""
     out = tmp_path / "cli.csv"
     msg = fire.Fire(
         cli,
@@ -234,7 +238,7 @@ def test_cli_to_csv(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_to_parquet(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """The to_parquet subcommand writes a Parquet file."""
+    """This function checks that the to_parquet subcommand writes a Parquet file."""
     out = tmp_path / "cli.parquet"
     fire.Fire(
         cli,
@@ -251,7 +255,7 @@ def test_cli_to_parquet(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_to_json(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """The to_json subcommand writes JSON records."""
+    """This function checks that the to_json subcommand writes JSON records."""
     out = tmp_path / "cli.json"
     fire.Fire(
         cli,
@@ -268,7 +272,7 @@ def test_cli_to_json(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_update_csv(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """The update_csv subcommand writes the file and reports the count."""
+    """This function checks that the update_csv subcommand writes the file and reports the count."""
     out = tmp_path / "prices.csv"
     msg = fire.Fire(
         cli,
@@ -286,14 +290,14 @@ def test_cli_update_csv(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 class _RecordingEIA:
-    """Stand-in client that records the keyword arguments each method gets."""
+    """This class is a stand-in client that records the keyword arguments each method gets."""
 
     def __init__(self) -> None:
-        """Start with no recorded calls."""
+        """This method starts with no recorded calls."""
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def __getattr__(self, name: str) -> Callable[..., pd.DataFrame]:
-        """Return a recorder for any client method (``get_data``, ``to_csv``...)."""
+        """This method returns a recorder for any client method (``get_data``, ``to_csv``...)."""
 
         def _method(*_args: Any, **kwargs: Any) -> pd.DataFrame:
             self.calls.append((name, kwargs))
@@ -322,7 +326,7 @@ def test_cli_bare_number_bounds_reach_the_client_as_text(
     command: list[str],
     method: str,
 ) -> None:
-    """Fire turns ``--start 2024`` into an int; the client still gets ``"2024"``."""
+    """This function checks that fire turns ``--start 2024`` into an int; the client still gets ``"2024"``."""
     monkeypatch.chdir(tmp_path)
     recorder = _RecordingEIA()
     monkeypatch.setattr(cli, "_eia", recorder)
@@ -336,7 +340,7 @@ def test_cli_bare_number_bounds_reach_the_client_as_text(
 def test_cli_omitted_bounds_stay_none(
     cli: cli_module._Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bounds left off the command line reach the client as ``None``."""
+    """This function checks that bounds left off the command line reach the client as ``None``."""
     recorder = _RecordingEIA()
     monkeypatch.setattr(cli, "_eia", recorder)
     fire.Fire(cli, command=["get_data", _ROUTE])
@@ -348,7 +352,7 @@ def test_cli_omitted_bounds_stay_none(
 def test_cli_bare_number_bounds_match_the_library_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A CLI call with ``--start 2024`` sends the same requests as the library."""
+    """This function checks that a CLI call with ``--start 2024`` sends the same requests as the library."""
     eia = EIA(api_key="k")
     sent: list[list[tuple[str, str]]] = []
 
@@ -373,7 +377,7 @@ def test_cli_bare_number_bounds_match_the_library_request(
 def test_cli_out_defaults_to_outputs_folder(
     cli: cli_module._Cli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A bare output filename is written into the outputs/ folder."""
+    """This function checks that a bare output filename is written into the outputs/ folder."""
     monkeypatch.chdir(tmp_path)
     msg = fire.Fire(
         cli,
@@ -393,7 +397,7 @@ def test_cli_out_defaults_to_outputs_folder(
 def test_cli_reports_errors_cleanly(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An expected error exits 1 with a concise message, not a traceback."""
+    """This function checks that an expected error exits 1 with a concise message, not a traceback."""
     monkeypatch.setattr(sys, "argv", ["pyeia-client", "browse", "electricity"])
     # No API key configured anywhere -> ValueError from _params, caught by main.
     monkeypatch.delenv("EIA_API_KEY", raising=False)
@@ -404,13 +408,13 @@ def test_cli_reports_errors_cleanly(
 
 
 def test_configure_logging_rejects_unknown_level() -> None:
-    """A misspelled level is a clear error, not a silent default."""
+    """This function checks that a misspelled level is a clear error, not a silent default."""
     with pytest.raises(ValueError, match="log_level must be one of"):
         cli_module._configure_logging("loud")
 
 
 def test_configure_logging_does_not_stack_handlers() -> None:
-    """Reconfiguring replaces the CLI handlers instead of adding more."""
+    """This function checks that reconfiguring replaces the CLI handlers instead of adding more."""
     cli_module._configure_logging("INFO")
     cli_module._configure_logging("DEBUG")
     log = logging.getLogger("eia_api")
@@ -422,7 +426,7 @@ def test_configure_logging_does_not_stack_handlers() -> None:
 def test_configure_logging_console_goes_to_stderr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Console log lines go to stderr so stdout stays pipeable."""
+    """This function checks that console log lines go to stderr so stdout stays pipeable."""
     cli_module._configure_logging("INFO")
     logging.getLogger("eia_api").info("hello from the log")
     captured = capsys.readouterr()
@@ -431,7 +435,7 @@ def test_configure_logging_console_goes_to_stderr(
 
 
 def test_configure_logging_file_gets_debug(tmp_path: Path) -> None:
-    """The log file records DEBUG lines even when the console is quieter."""
+    """This function checks that the log file records DEBUG lines even when the console is quieter."""
     log_file = tmp_path / "run.log"
     cli_module._configure_logging("WARNING", str(log_file))
     logging.getLogger("eia_api").debug("detail for the file")
@@ -440,7 +444,7 @@ def test_configure_logging_file_gets_debug(tmp_path: Path) -> None:
 
 
 def test_log_file_traceback_has_no_color_codes(tmp_path: Path) -> None:
-    """A traceback colored for the console is written plain to the log file."""
+    """This function checks that a traceback colored for the console is written plain to the log file."""
     log_file = tmp_path / "run.log"
     cli_module._configure_logging("DEBUG", str(log_file))
     for handler in logging.getLogger("eia_api").handlers:
@@ -467,7 +471,7 @@ def test_cli_log_level_flag(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """--log-level works before or after the subcommand."""
+    """This function checks that --log-level works before or after the subcommand."""
     monkeypatch.setattr(EIA, "_request", lambda _self, e, p: _fake_request(e, p))
     monkeypatch.setenv("EIA_API_KEY", "k")
     out = fire.Fire(cli_module._Cli, command=command)
@@ -480,7 +484,7 @@ def test_cli_log_level_flag(
 def test_main_writes_traceback_to_log_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On an expected error the log file keeps the full traceback."""
+    """This function checks that on an expected error the log file keeps the full traceback."""
     log_file = tmp_path / "eia.log"
     monkeypatch.setattr(
         sys, "argv", ["pyeia-client", "--log-file", str(log_file), "browse"]
@@ -494,14 +498,14 @@ def test_main_writes_traceback_to_log_file(
 
 
 def test_cli_get_data_tidy(cli: cli_module._Cli) -> None:
-    """``get-data --tidy`` prints the tidy columns."""
+    """This function checks that ``get-data --tidy`` prints the tidy columns."""
     text = fire.Fire(cli, command=["get_data", _ROUTE, "--data", "price", "--tidy"])
     header = text.splitlines()[0].split()
     assert header == ["date", "stateid", "sectorid", "variable", "value", "unit"]
 
 
 def test_cli_to_parquet_tidy(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """``to-parquet --tidy`` writes the tidy shape."""
+    """This function checks that ``to-parquet --tidy`` writes the tidy shape."""
     out = tmp_path / "t.parquet"
     command = ["to-parquet", str(out), "--route", _ROUTE, "--data", "price", "--tidy"]
     fire.Fire(cli, command=command)
@@ -509,7 +513,7 @@ def test_cli_to_parquet_tidy(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_get_data_out_tidy(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """``get-data --out x.csv --tidy`` writes the tidy shape."""
+    """This function checks that ``get-data --out x.csv --tidy`` writes the tidy shape."""
     out = tmp_path / "t.csv"
     command = ["get-data", _ROUTE, "--data", "price", "--out", str(out), "--tidy"]
     fire.Fire(cli, command=command)
@@ -517,7 +521,7 @@ def test_cli_get_data_out_tidy(cli: cli_module._Cli, tmp_path: Path) -> None:
 
 
 def test_cli_update_csv_tidy(cli: cli_module._Cli, tmp_path: Path) -> None:
-    """``update-csv --tidy`` creates a tidy CSV, then reports nothing new."""
+    """This function checks that ``update-csv --tidy`` creates a tidy CSV, then reports nothing new."""
     out = tmp_path / "t.csv"
     command = ["update-csv", str(out), "--route", _ROUTE, "--data", "price", "--tidy"]
     assert "3 new/revised rows" in fire.Fire(cli, command=command)
@@ -531,15 +535,15 @@ def test_cli_builds_a_default_client(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The CLI builds one default client, with global flags before the command."""
+    """This function checks that the CLI builds one default client, with global flags before the command."""
     monkeypatch.setenv("EIA_API_KEY", "k")
     built: list[EIA] = []
 
     class _Recording(EIA):
-        """An :class:`EIA` that records each instance the CLI builds."""
+        """This class is an :class:`EIA` that records each instance the CLI builds."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            """Build the client as usual, then remember it."""
+            """This method builds the client as usual, then remembers it."""
             super().__init__(*args, **kwargs)
             built.append(self)
 
@@ -554,7 +558,7 @@ def test_cli_builds_a_default_client(
 
 
 def test_bind_bool_flags_leaves_fire_flags_alone() -> None:
-    """Only bare boolean flags before ``--`` are rewritten."""
+    """This function checks that only bare boolean flags before ``--`` are rewritten."""
     argv = ["update-csv", "--tidy", "out.csv", "--", "--tidy"]
     assert cli_module._bind_bool_flags(argv) == [
         "update-csv",
@@ -570,7 +574,7 @@ def test_main_reports_unparsable_facets_cleanly(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    """A ``--facets`` value Fire cannot parse exits 1 with a message, no traceback."""
+    """This function checks that a ``--facets`` value Fire cannot parse exits 1 with a message, no traceback."""
     monkeypatch.setenv("EIA_API_KEY", "k")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -585,7 +589,7 @@ def test_main_reports_unparsable_facets_cleanly(
 
 
 def test_every_bool_cli_parameter_is_pinned() -> None:
-    """Each boolean parameter of every CLI command is in ``_BOOL_FLAGS``."""
+    """This function checks that each boolean parameter of every CLI command is in ``_BOOL_FLAGS``."""
     found = {
         name
         for _, command in inspect.getmembers(cli_module._Cli, inspect.isfunction)
@@ -598,7 +602,7 @@ def test_every_bool_cli_parameter_is_pinned() -> None:
 def test_main_bare_tidy_does_not_swallow_the_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``update-csv --tidy out.csv <route>`` writes ``out.csv`` in the tidy shape."""
+    """This function checks that ``update-csv --tidy out.csv <route>`` writes ``out.csv`` in the tidy shape."""
     monkeypatch.setenv("EIA_API_KEY", "k")
     monkeypatch.setattr(
         EIA, "_request", lambda _self, endpoint, params: _fake_request(endpoint, params)
@@ -613,7 +617,7 @@ def test_main_bare_tidy_does_not_swallow_the_path(
 
 
 def test_cli_entry_point_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``cli()`` sets UTF-8 pipes, runs ``main()`` and returns None (exit 0)."""
+    """This function checks that ``cli()`` sets UTF-8 pipes, runs ``main()`` and returns None (exit 0)."""
     calls: list[str] = []
     monkeypatch.setattr(cli_module, "_utf8_pipes", lambda: calls.append("pipes"))
     monkeypatch.setattr(cli_module, "main", lambda: calls.append("main"))
@@ -622,10 +626,10 @@ def test_cli_entry_point_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_utf8_pipes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Redirected streams are switched to UTF-8; a console is left alone."""
+    """This function checks that redirected streams are switched to UTF-8; a console is left alone."""
 
     class Stream:
-        """A stand-in for a text stream."""
+        """This class is a stand-in for a text stream."""
 
         def __init__(self, *, tty: bool) -> None:
             self.tty = tty

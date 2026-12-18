@@ -1,5 +1,5 @@
 """
-Command-line interface: the ``pyeia-client`` console script and ``python -m eia_api``.
+This module provides the command-line interface: the ``pyeia-client`` console script and ``python -m eia_api``.
 
 A small :class:`_Cli` facade over :class:`~eia_api.client.EIA` that
 `python-fire <https://github.com/google/python-fire>`_ turns into subcommands.
@@ -12,25 +12,25 @@ Command line:
     pyeia-client to-csv price.csv --route electricity/retail-sales --data price
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import io  # Reconfigures redirected output to UTF-8.
-import sys  # Reads the CLI's command-line arguments.
+import io  # For rewrapping redirected output as UTF-8
+import sys  # For the command-line arguments and the standard streams
 
-import requests  # HTTP client for calling the EIA REST API.
+import requests  # For catching request errors to report them cleanly
 from wrapkit.cli import (  # Shared python-fire helpers.
-    as_text,
-    bind_bool_flags,
-    literal_keeping_codes,
-    resolve_out,
-    run,
-    set_parse_fns,
+    as_text,  # For the parser that keeps arguments as text
+    bind_bool_flags,  # For pinning bare boolean flags to True
+    literal_keeping_codes,  # For parsing facets while keeping leading zeros
+    resolve_out,  # For routing bare output filenames into outputs/
+    run,  # For running Fire with clean error reporting
+    set_parse_fns,  # For attaching the facet parsers to the commands
 )
 from wrapkit.log import (  # Shared logging and key redaction.
-    configure_logging,
+    configure_logging,  # For the CLI's console and log-file handlers
 )
 
-from eia_api.client import _MAX_LENGTH, EIA, _log
+from eia_api.client import _MAX_LENGTH, EIA, _log  # For the page size, client, logger
 
 # Marks the handlers the CLI installs, so reconfiguring replaces them instead of
 # stacking duplicates.
@@ -42,7 +42,7 @@ _CLI_HANDLER_FLAG = "_eia_api_cli_handler"
 # ---------------------------------------------------------------------- #
 def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> None:
     """
-    Attach the CLI's console (and optional file) handlers to the package logger.
+    This function attaches the CLI's console (and optional file) handlers to the package logger.
 
     Only the command line calls this; the library itself never configures
     logging. The console handler writes colored records to stderr, so stdout
@@ -66,7 +66,7 @@ _as_text = as_text
 
 class _Cli:
     """
-    Command-line facade over :class:`EIA`.
+    This class is the command-line facade over :class:`EIA`.
 
     `python-fire <https://github.com/google/python-fire>`_ turns each method here
     into a subcommand and each parameter into a flag, so the CLI mirrors the
@@ -85,7 +85,7 @@ class _Cli:
         log_file: str | None = None,
     ) -> None:
         """
-        Set up CLI logging and a default :class:`EIA` client.
+        This method sets up CLI logging and a default :class:`EIA` client.
 
         Tests replace the ``_eia`` attribute with a network-mocked client.
 
@@ -101,7 +101,7 @@ class _Cli:
 
     def browse(self, route: str = "") -> str:
         """
-        List the child routes beneath a route as a printable table.
+        This method lists the child routes beneath a route as a printable table.
 
         Args:
             route (str): Route path to list beneath (``""`` for the top level).
@@ -113,7 +113,7 @@ class _Cli:
 
     def frequencies(self, route: str) -> str:
         """
-        Print the frequencies a dataset supports.
+        This method prints the frequencies a dataset supports.
 
         Args:
             route (str): Dataset route path.
@@ -125,7 +125,7 @@ class _Cli:
 
     def facets(self, route: str) -> str:
         """
-        Print the facets (filtering dimensions) a dataset exposes.
+        This method prints the facets (filtering dimensions) a dataset exposes.
 
         Args:
             route (str): Dataset route path.
@@ -137,7 +137,7 @@ class _Cli:
 
     def data_columns(self, route: str) -> str:
         """
-        Print the value columns a dataset offers for ``--data``.
+        This method prints the value columns a dataset offers for ``--data``.
 
         Args:
             route (str): Dataset route path.
@@ -149,7 +149,7 @@ class _Cli:
 
     def facet_values(self, route: str, facet_id: str) -> str:
         """
-        Print the allowed values of a single facet.
+        This method prints the allowed values of a single facet.
 
         Args:
             route (str): Dataset route path.
@@ -163,7 +163,7 @@ class _Cli:
     @staticmethod
     def _resolve_out(path: str) -> str:
         """
-        Route a bare filename into the ``outputs/`` folder.
+        This method routes a bare filename into the ``outputs/`` folder.
 
         Args:
             path (str): The user-supplied destination path.
@@ -190,7 +190,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Fetch data and either print it or write it to ``out``.
+        This method fetches data and either prints it or writes it to ``out``.
 
         Args:
             route (str): Dataset route path.
@@ -266,7 +266,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Write data to a CSV file and report where it went.
+        This method writes data to a CSV file and reports where it went.
 
         Args:
             path (str): Destination CSV path.
@@ -311,7 +311,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Write data to an Excel (.xlsx) workbook and report where it went.
+        This method writes data to an Excel (.xlsx) workbook and reports where it went.
 
         Args:
             path (str): Destination ``.xlsx`` path.
@@ -356,7 +356,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Write data to a Parquet file and report where it went.
+        This method writes data to a Parquet file and reports where it went.
 
         Args:
             path (str): Destination ``.parquet`` path.
@@ -401,7 +401,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Write data to a JSON file and report where it went.
+        This method writes data to a JSON file and reports where it went.
 
         Args:
             path (str): Destination ``.json`` path.
@@ -445,7 +445,7 @@ class _Cli:
         tidy: bool = False,
     ) -> str:
         """
-        Incrementally update a long-format CSV and report the row count.
+        This method incrementally updates a long-format CSV and reports the row count.
 
         Args:
             path (str): Long-format CSV to create or update.
@@ -486,7 +486,7 @@ _CODE_PARSERS = {"facets": _facets_literal}
 
 def _keep_codes_as_text() -> None:
     """
-    Make the CLI keep the leading zeros of facet codes.
+    This function makes the CLI keep the leading zeros of facet codes.
 
     Registers the parse functions in :data:`_CODE_PARSERS` with python-fire on
     every :class:`_Cli` command that takes such a parameter. Calling it again is
@@ -501,7 +501,7 @@ _BOOL_FLAGS = ("tidy",)
 
 def _bind_bool_flags(argv: list[str]) -> list[str]:
     """
-    Pin each bare boolean flag to ``True`` wherever it appears on the command line.
+    This function pins each bare boolean flag to ``True`` wherever it appears on the command line.
 
     Fire lets a bare ``--flag`` take the next word as its value, so in
     ``pyeia-client update-csv --tidy out.csv ...`` the path would be swallowed. Every flag in
@@ -519,7 +519,7 @@ def _bind_bool_flags(argv: list[str]) -> list[str]:
 
 def main() -> None:
     """
-    Run the Fire-generated command-line interface.
+    This function runs the Fire-generated command-line interface.
 
     Every method of :class:`_Cli` becomes a subcommand and its parameters become
     flags, generated automatically by Fire — there is no hand-written argument
@@ -549,7 +549,7 @@ def main() -> None:
 
 def _utf8_pipes() -> None:
     """
-    Write UTF-8 to stdout and stderr when they are pipes or files.
+    This function writes UTF-8 to stdout and stderr when they are pipes or files.
 
     On Windows, Python writes to a pipe or a file in the ANSI code page
     (cp1252), so text outside it piped to another program or redirected to a
@@ -565,7 +565,7 @@ def _utf8_pipes() -> None:
 
 def cli() -> None:
     """
-    Run the ``pyeia-client`` console script (and ``python -m eia_api``).
+    This function runs the ``pyeia-client`` console script (and ``python -m eia_api``).
 
     The console-script wrapper passes the entry point's return value to
     ``sys.exit``; this returns ``None``, so a successful command exits 0

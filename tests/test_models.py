@@ -1,12 +1,12 @@
-"""Tests for :mod:`eia_api.models`."""
+"""This module tests :mod:`eia_api.models`."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from eia_api import Route
+from eia_api import Route  # For the route record
 
 
 def test_route_str() -> None:
-    """``Route`` renders as ``id — name``."""
+    """This function checks that ``Route`` renders as ``id — name``."""
     assert (
         str(Route("retail-sales", "Retail sales", "x")) == "retail-sales — Retail sales"
     )

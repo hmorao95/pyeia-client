@@ -1,14 +1,14 @@
-"""Typed records of :mod:`eia_api`: :class:`Route`, one node of the API route tree."""
+"""This module defines the typed records of :mod:`eia_api`: :class:`Route`, one node of the API route tree."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from dataclasses import dataclass  # Builds the immutable Route value type.
+from dataclasses import dataclass  # For the immutable Route record
 
 
 @dataclass(frozen=True)
 class Route:
     """
-    Immutable metadata describing a single node in the EIA API route tree.
+    This class holds immutable metadata describing a single node in the EIA API route tree.
 
     Browsing the API yields a list of child routes, each carrying a short path
     ``id`` (the segment appended to the parent route), a human-readable ``name``
@@ -29,7 +29,7 @@ class Route:
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
         """
-        Return a compact ``"id — name"`` representation of the route.
+        This method returns a compact ``"id — name"`` representation of the route.
 
         Returns:
             str: The route id followed by its name.

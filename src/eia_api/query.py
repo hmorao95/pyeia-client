@@ -1,19 +1,19 @@
-"""Building EIA API v2 requests: route paths, ``/data`` parameters and the sort order (no HTTP)."""
+"""This module builds EIA API v2 requests: route paths, ``/data`` parameters and the sort order (no HTTP)."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from collections.abc import Iterable, Mapping  # Checks facet filter shapes.
-from typing import TYPE_CHECKING, Any  # Typing helpers.
+from collections.abc import Iterable, Mapping  # For checking facet filter shapes
+from typing import TYPE_CHECKING, Any  # For type hints
 
 if TYPE_CHECKING:
     # Imported only for type checking to keep the runtime import graph small;
     # these names are used purely in annotations.
-    from collections.abc import Sequence
+    from collections.abc import Sequence  # For argument types
 
 
 def _norm_route(route: str) -> str:
     """
-    Canonicalise a user-supplied route path (shared by both clients).
+    This function canonicalises a user-supplied route path (shared by both clients).
 
     Trims surrounding slashes/whitespace and drops a trailing ``/data`` segment,
     so ``"/electricity/retail-sales/data/"`` and ``"electricity/retail-sales"``
@@ -45,7 +45,7 @@ def _encode_data_params(
     length: int,
 ) -> list[tuple[str, str]]:
     """
-    Encode a data query into the API's bracketed query parameters.
+    This function encodes a data query into the API's bracketed query parameters.
 
     The EIA API expects repeated bracketed keys (``data[]``, ``facets[<id>][]``,
     ``sort[<i>][column]``), represented here as a list of (name, value) pairs so
@@ -110,7 +110,7 @@ def _total_sort(
     sort: Sequence[tuple[str, str]] | None, meta: Mapping[str, Any]
 ) -> list[tuple[str, str]]:
     """
-    Extend the sort keys so they put every row of a dataset in one fixed order.
+    This function extends the sort keys so they put every row of a dataset in one fixed order.
 
     The API pages with ``offset``/``length``, so rows that tie on every sort key
     may come back in a different order from one page to the next and be

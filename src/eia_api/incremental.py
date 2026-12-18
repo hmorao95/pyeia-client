@@ -1,17 +1,17 @@
-"""Incremental CSV updates: telling a stored extract with content from an empty one (no HTTP)."""
+"""This module handles incremental CSV updates: telling a stored extract with content from an empty one (no HTTP)."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING  # Typing helpers.
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
 if TYPE_CHECKING:
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
-    from pathlib import Path
+    from pathlib import Path  # For the file path type
 
 
 def _has_content(path: Path) -> bool:
     """
-    Tell whether a file exists and holds anything besides whitespace.
+    This function tells whether a file exists and holds anything besides whitespace.
 
     :meth:`EIA.update_csv` treats a missing, zero-byte or blank file (such as the
     lone newline earlier versions wrote for an empty first fetch) as no existing
