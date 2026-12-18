@@ -1,46 +1,46 @@
 """
-Tests for :mod:`eia_api.client`, never on the network.
+This module tests :mod:`eia_api.client`, never on the network.
 
 A synthetic in-memory API is fed to the clients by monkeypatching
 :meth:`EIA._request` or by stubbing the HTTP session underneath it.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import asyncio
-import logging
-import operator
-import sys
-import time
-from pathlib import Path
-from typing import Any
+import asyncio  # For running the async client
+import logging  # For log levels
+import operator  # For sorting the tied rows by key
+import sys  # For hiding polars from the import system
+import time  # For the real clock the fake replaces
+from pathlib import Path  # For the temporary output paths
+from typing import Any  # For type hints
 
-import httpx
-import pandas as pd
-import pytest
-import requests
-from wrapkit.http import RateLimitError
+import httpx  # For the async client, its responses and transports
+import pandas as pd  # For building and reading back DataFrames
+import pytest  # For fixtures, monkeypatching and raises
+import requests  # For sessions, prepared requests and errors
+from wrapkit.http import RateLimitError  # For the error a too-fast rate raises
 
-import eia_api
-from eia_api import EIA
-from eia_api import client as client_module
-from tests import fakes
+import eia_api  # For the package-level rate limit
+from eia_api import EIA  # For the sync client
+from eia_api import client as client_module  # For the async client and module constants
+from tests import fakes  # For extending the synthetic API
 from tests.fakes import (
-    _LOCAL_HOURLY_ROUTE,
-    _LOCAL_HOURLY_ROWS,
-    _MULTI,
-    _MULTI_ROWS,
-    _PLANT_ROUTE,
-    _ROUTE,
-    _assert_tidy_dtypes,
-    _async_client,
-    _fake_request,
-    _FakeResponse,
+    _LOCAL_HOURLY_ROUTE,  # For the local-hourly route
+    _LOCAL_HOURLY_ROWS,  # For the local-hourly rows
+    _MULTI,  # For the multi-measure route
+    _MULTI_ROWS,  # For the multi-measure rows
+    _PLANT_ROUTE,  # For the power-plant route
+    _ROUTE,  # For the test route
+    _assert_tidy_dtypes,  # For checking the tidy dtypes
+    _async_client,  # For an async client on the synthetic API
+    _fake_request,  # For the synthetic API
+    _FakeResponse,  # For canned responses
 )
 
 
 def test_normalize_route_strips_slashes_and_data() -> None:
-    """Surrounding slashes and a trailing /data are removed."""
+    """This function checks that surrounding slashes and a trailing /data are removed."""
     assert (
         EIA._normalize_route("/electricity/retail-sales/data/")
         == "electricity/retail-sales"
@@ -49,7 +49,7 @@ def test_normalize_route_strips_slashes_and_data() -> None:
 
 
 def test_parse_period_handles_all_frequencies() -> None:
-    """Year, month, quarter, date and hour labels parse to period starts."""
+    """This function checks that Year, month, quarter, date and hour labels parse to period starts."""
     out = EIA._parse_period(
         pd.Series(["2020", "2020-03", "2020-Q2", "2020-03-15", "2020-03-15T05"])
     )
@@ -61,7 +61,7 @@ def test_parse_period_handles_all_frequencies() -> None:
 
 
 def test_parse_period_local_hourly_converts_to_utc() -> None:
-    """Local-hourly labels with an offset parse to naive UTC, DST hours apart."""
+    """This function checks that Local-hourly labels with an offset parse to naive UTC, DST hours apart."""
     out = EIA._parse_period(
         pd.Series(
             [
@@ -82,7 +82,7 @@ def test_parse_period_local_hourly_converts_to_utc() -> None:
 
 
 def test_data_params_encodes_brackets() -> None:
-    """Data, facet, sort and pagination params use the API's bracket syntax."""
+    """This function checks that Data, facet, sort and pagination params use the API's bracket syntax."""
     params = EIA._data_params(
         columns=["price"],
         facets={"stateid": "CO", "sectorid": ["RES", "COM"]},
@@ -104,7 +104,7 @@ def test_data_params_encodes_brackets() -> None:
 
 
 def test_params_without_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A missing API key raises a helpful error before any request."""
+    """This function checks that a missing API key raises a helpful error before any request."""
     # An empty key falls back to EIA_API_KEY, so unset it for this test.
     monkeypatch.delenv("EIA_API_KEY", raising=False)
     eia = EIA(api_key="")
@@ -113,7 +113,7 @@ def test_params_without_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_api_key_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The client falls back to the EIA_API_KEY environment variable."""
+    """This function checks that the client falls back to the EIA_API_KEY environment variable."""
     monkeypatch.setenv("EIA_API_KEY", "from-env")
     assert EIA().api_key == "from-env"
 
@@ -123,24 +123,24 @@ def test_api_key_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_browse_top_level(client: EIA) -> None:
-    """Browsing the root lists the child routes."""
+    """This function checks that browsing the root lists the child routes."""
     frame = client.browse()
     assert list(frame.columns) == ["id", "name", "description"]
     assert frame["id"].tolist() == ["electricity"]
 
 
 def test_browse_leaf_is_empty(client: EIA) -> None:
-    """A dataset (leaf) route has no child routes."""
+    """This function checks that a dataset (leaf) route has no child routes."""
     assert client.browse("electricity/retail-sales").empty
 
 
 def test_frequencies(client: EIA) -> None:
-    """The dataset's frequencies are listed."""
+    """This function checks that the dataset's frequencies are listed."""
     assert client.frequencies("electricity/retail-sales")["id"].tolist() == ["monthly"]
 
 
 def test_facets(client: EIA) -> None:
-    """The dataset's facets (filtering dimensions) are listed."""
+    """This function checks that the dataset's facets (filtering dimensions) are listed."""
     assert set(client.facets("electricity/retail-sales")["id"]) == {
         "stateid",
         "sectorid",
@@ -148,14 +148,14 @@ def test_facets(client: EIA) -> None:
 
 
 def test_data_columns(client: EIA) -> None:
-    """The dataset's value columns and units are listed."""
+    """This function checks that the dataset's value columns and units are listed."""
     frame = client.data_columns("electricity/retail-sales")
     assert set(frame["id"]) == {"price", "revenue"}
     assert frame.loc[frame["id"] == "price", "units"].item() == "cents/kWh"
 
 
 def test_data_columns_handles_listy_metadata(client: EIA) -> None:
-    """A column whose metadata is an empty list still lists its id, no crash."""
+    """This function checks that a column whose metadata is an empty list still lists its id, no crash."""
     frame = client.data_columns("petroleum/pri/spt")
     assert frame["id"].tolist() == ["value"]
     assert frame["alias"].tolist() == [""]
@@ -163,7 +163,7 @@ def test_data_columns_handles_listy_metadata(client: EIA) -> None:
 
 
 def test_get_data_default_data_on_listy_metadata(client: EIA) -> None:
-    """get_data(data=None) works on price routes with empty column metadata."""
+    """This function checks that get_data(data=None) works on price routes with empty column metadata."""
     frame = client.get_data("petroleum/pri/spt")
     assert "value" in frame.columns
     assert frame["value"].dtype.kind == "f"  # coerced despite blank metadata
@@ -171,13 +171,13 @@ def test_get_data_default_data_on_listy_metadata(client: EIA) -> None:
 
 
 def test_facet_values(client: EIA) -> None:
-    """The allowed values of a facet are listed."""
+    """This function checks that the allowed values of a facet are listed."""
     frame = client.facet_values("electricity/retail-sales", "stateid")
     assert set(frame["id"]) == {"CO", "CA"}
 
 
 def test_metadata_is_memoised(client: EIA, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Repeated metadata lookups hit the network once."""
+    """This function checks that repeated metadata lookups hit the network once."""
     calls = {"n": 0}
     original = client._request
 
@@ -197,7 +197,7 @@ def test_metadata_is_memoised(client: EIA, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_get_data_shape_and_types(client: EIA) -> None:
-    """The tidy frame has a parsed date, keeps period, and coerces values."""
+    """This function checks that the tidy frame has a parsed date, keeps period, and coerces values."""
     frame = client.get_data("electricity/retail-sales", data="price")
     assert list(frame.columns)[:2] == ["date", "period"]
     assert len(frame) == 3
@@ -206,7 +206,7 @@ def test_get_data_shape_and_types(client: EIA) -> None:
 
 
 def test_get_data_default_data_selects_all_columns(client: EIA) -> None:
-    """``data=None`` requests every value column the dataset exposes."""
+    """This function checks that ``data=None`` requests every value column the dataset exposes."""
     # Only "price" exists in the fake rows, but "revenue" is also requested and
     # simply absent from the payload; the call still succeeds.
     frame = client.get_data("electricity/retail-sales")
@@ -214,12 +214,12 @@ def test_get_data_default_data_selects_all_columns(client: EIA) -> None:
 
 
 def test_get_data_single_string_data(client: EIA) -> None:
-    """A single value column may be passed as a plain string."""
+    """This function checks that a single value column may be passed as a plain string."""
     assert "price" in client.get_data("electricity/retail-sales", data="price").columns
 
 
 def test_get_data_paginates(client: EIA, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A page size below the total triggers multiple requests."""
+    """This function checks that a page size below the total triggers multiple requests."""
     calls = {"n": 0}
     original = client._request
 
@@ -235,13 +235,13 @@ def test_get_data_paginates(client: EIA, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_get_data_max_rows(client: EIA) -> None:
-    """``max_rows`` caps the number of rows returned."""
+    """This function checks that ``max_rows`` caps the number of rows returned."""
     frame = client.get_data("electricity/retail-sales", data="price", max_rows=2)
     assert len(frame) == 2
 
 
 def test_get_data_bad_length_raises(client: EIA) -> None:
-    """A non-positive page size raises ``ValueError``."""
+    """This function checks that a non-positive page size raises ``ValueError``."""
     with pytest.raises(ValueError, match="length must be a positive"):
         client.get_data("electricity/retail-sales", data="price", length=0)
 
@@ -249,7 +249,7 @@ def test_get_data_bad_length_raises(client: EIA) -> None:
 def test_get_data_empty_returns_empty(
     client: EIA, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An empty result yields an empty frame, not an error."""
+    """This function checks that an empty result yields an empty frame, not an error."""
 
     def _empty(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
         if endpoint.endswith("/data"):
@@ -271,7 +271,7 @@ _TIED_ROWS: list[dict[str, Any]] = [
 
 def _unstable_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
     """
-    Serve ``_TIED_ROWS`` sorted on the requested keys only, like a database.
+    This function serves ``_TIED_ROWS`` sorted on the requested keys only, like a database.
 
     Rows that tie on every requested key come back in an order that changes
     with the offset (state ascending on the first page, descending after), as
@@ -296,7 +296,7 @@ def _unstable_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str,
 def test_get_data_pages_never_repeat_or_skip_tied_rows(
     client: EIA, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Rows tied on ``period`` are neither repeated nor lost between pages."""
+    """This function checks that rows tied on ``period`` are neither repeated nor lost between pages."""
     monkeypatch.setattr(client, "_request", _unstable_request)
     frame = client.get_data(_ROUTE, data="price", length=3)
     got = sorted(zip(frame["period"], frame["stateid"], strict=True))
@@ -307,7 +307,7 @@ def test_get_data_pages_never_repeat_or_skip_tied_rows(
 def test_async_get_data_pages_never_repeat_or_skip_tied_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The async client pages tied rows without repeats or gaps too."""
+    """This function checks that the async client pages tied rows without repeats or gaps too."""
     eia = client_module.AsyncEIA(api_key="test-key")
 
     async def _areq(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
@@ -322,7 +322,7 @@ def test_async_get_data_pages_never_repeat_or_skip_tied_rows(
 def test_get_data_sort_appends_period_and_facets(
     client: EIA, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The caller's sort keys come first, then period and each facet id."""
+    """This function checks that the caller's sort keys come first, then period and each facet id."""
     sent: list[list[tuple[str, str]]] = []
 
     def _recording(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
@@ -358,7 +358,7 @@ def test_get_data_sort_appends_period_and_facets(
 
 
 def test_request_raises_on_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A top-level ``error`` field becomes a clear RuntimeError."""
+    """This function checks that a top-level ``error`` field becomes a clear RuntimeError."""
     eia = EIA(api_key="bad")
     payload = {"error": "invalid or missing api_key", "code": 403}
     monkeypatch.setattr(eia.session, "get", lambda *a, **k: _FakeResponse(payload))
@@ -369,7 +369,7 @@ def test_request_raises_on_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_repeat_request_always_calls_the_api(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A repeated request goes to the API again and writes nothing to disk."""
+    """This function checks that a repeated request goes to the API again and writes nothing to disk."""
     monkeypatch.chdir(tmp_path)
     eia = EIA(api_key="k")
     payload = {"response": {"id": "electricity", "routes": []}}
@@ -390,7 +390,7 @@ def test_repeat_request_always_calls_the_api(
 def test_default_session_sends_package_user_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A session the client creates sends the package User-Agent, not requests'."""
+    """This function checks that a session the client creates sends the package User-Agent, not requests'."""
     eia = EIA(api_key="k")
     sent: list[str | bytes] = []
 
@@ -406,7 +406,7 @@ def test_default_session_sends_package_user_agent(
 
 
 def test_caller_session_headers_left_untouched() -> None:
-    """A caller-supplied session is used as-is: its User-Agent is not replaced."""
+    """This function checks that a caller-supplied session is used as-is: its User-Agent is not replaced."""
     session = requests.Session()
     session.headers["User-Agent"] = "my-proxy-agent/2.0"
     before = dict(session.headers)
@@ -422,7 +422,7 @@ def test_caller_session_headers_left_untouched() -> None:
 def test_user_agent_on_a_callers_session(
     monkeypatch: pytest.MonkeyPatch, agent: str | None, expected: str
 ) -> None:
-    """A caller's User-Agent is sent; requests' own is replaced by the package's."""
+    """This function checks that a caller's User-Agent is sent; requests' own is replaced by the package's."""
     session = requests.Session()
     if agent is not None:
         session.headers["User-Agent"] = agent
@@ -439,7 +439,7 @@ def test_user_agent_on_a_callers_session(
 
 
 def test_repr_hides_the_key() -> None:
-    """``repr`` says whether a key is set and shows the timeout."""
+    """This function checks that ``repr`` says whether a key is set and shows the timeout."""
     assert (
         repr(EIA(api_key="secret-key-1234", timeout=5)) == "EIA(api_key=set, timeout=5)"
     )
@@ -449,7 +449,7 @@ def test_repr_hides_the_key() -> None:
 
 
 def test_own_session_is_closed() -> None:
-    """A session the client made is closed with it; a caller's is not."""
+    """This function checks that a session the client made is closed with it; a caller's is not."""
     closed: list[str] = []
     with EIA(api_key="k") as eia:
         eia.session.close = lambda: closed.append("own")  # type: ignore[method-assign]
@@ -461,7 +461,7 @@ def test_own_session_is_closed() -> None:
 
 
 def test_key_assigned_later_is_masked(caplog: pytest.LogCaptureFixture) -> None:
-    """A key set after construction is registered with the redaction filter."""
+    """This function checks that a key set after construction is registered with the redaction filter."""
     eia = EIA(api_key=None)
     eia.api_key = "late-canary-key-987"
     with caplog.at_level(logging.DEBUG, logger="eia_api"):
@@ -476,12 +476,12 @@ def test_key_assigned_later_is_masked(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_async_api_alias() -> None:
-    """``EIA.AsyncAPI`` is the ``AsyncEIA`` class."""
+    """This function checks that ``EIA.AsyncAPI`` is the ``AsyncEIA`` class."""
     assert EIA.AsyncAPI is client_module.AsyncEIA
 
 
 def test_async_owns_client_by_default() -> None:
-    """A client created without an httpx client owns (and will close) one."""
+    """This function checks that a client created without an httpx client owns (and will close) one."""
     eia = client_module.AsyncEIA(api_key="k")
     owned = eia.session
     asyncio.run(eia.aclose())
@@ -489,11 +489,11 @@ def test_async_owns_client_by_default() -> None:
 
 
 def test_async_callers_client_is_left_open() -> None:
-    """A caller's httpx client is never closed by the object."""
+    """This function checks that a caller's httpx client is never closed by the object."""
     client = httpx.AsyncClient()
 
     async def _run() -> None:
-        """Enter and leave the context, then close the client ourselves."""
+        """This function enters and leaves the context, then closes the client by hand."""
         async with client_module.AsyncEIA(api_key="k", client=client) as eia:
             assert eia.session is client
         assert not client.is_closed
@@ -503,21 +503,21 @@ def test_async_callers_client_is_left_open() -> None:
 
 
 def test_async_aclose_without_client_is_noop() -> None:
-    """Closing before any request was made is a harmless no-op."""
+    """This function checks that closing before any request was made is a harmless no-op."""
     asyncio.run(client_module.AsyncEIA(api_key="k").aclose())
 
 
 def test_async_default_client_sends_package_user_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The httpx client the object creates sends the package User-Agent too."""
+    """This function checks that the httpx client the object creates sends the package User-Agent too."""
     eia = client_module.AsyncEIA(api_key="k")
     sent: list[str] = []
 
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any
     ) -> httpx.Response:
-        """Record the outgoing User-Agent and return an empty envelope."""
+        """This function records the outgoing User-Agent and returns an empty envelope."""
         sent.append(request.headers["User-Agent"])
         return httpx.Response(200, json={"response": {}}, request=request)
 
@@ -526,7 +526,7 @@ def test_async_default_client_sends_package_user_agent(
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Make one request, then close the client the object created."""
+        """This function makes one request, then closes the client the object created."""
         await eia._request("electricity", eia._params())
         await eia.aclose()
 
@@ -535,7 +535,7 @@ def test_async_default_client_sends_package_user_agent(
 
 
 def test_async_browse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Async browse returns the same child-route frame as the sync client."""
+    """This function checks that async browse returns the same child-route frame as the sync client."""
     eia = _async_client(monkeypatch)
     frame = asyncio.run(eia.browse())
     assert list(frame.columns) == ["id", "name", "description"]
@@ -543,7 +543,7 @@ def test_async_browse(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_async_get_data_matches_sync(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Async get_data returns the same tidy frame the sync path would."""
+    """This function checks that async get_data returns the same tidy frame the sync path would."""
     eia = _async_client(monkeypatch)
     frame = asyncio.run(eia.get_data("electricity/retail-sales", data="price"))
     assert list(frame.columns)[:2] == ["date", "period"]
@@ -554,14 +554,14 @@ def test_async_get_data_matches_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_async_data_columns_handles_listy_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Async data_columns tolerates empty-list column metadata (no crash)."""
+    """This function checks that async data_columns tolerates empty-list column metadata (no crash)."""
     eia = _async_client(monkeypatch)
     frame = asyncio.run(eia.data_columns("petroleum/pri/spt"))
     assert frame["id"].tolist() == ["value"]
 
 
 def test_async_get_data_default_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Async get_data(data=None) resolves its columns from metadata."""
+    """This function checks that async get_data(data=None) resolves its columns from metadata."""
     eia = _async_client(monkeypatch)
     frame = asyncio.run(eia.get_data("petroleum/pri/spt"))
     assert "value" in frame.columns
@@ -574,7 +574,7 @@ def test_async_get_data_default_data(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_to_csv(client: EIA, tmp_path: Path) -> None:
-    """``to_csv`` writes the tidy extract to disk."""
+    """This function checks that ``to_csv`` writes the tidy extract to disk."""
     path = client.to_csv(
         tmp_path / "out.csv", route="electricity/retail-sales", data="price"
     )
@@ -584,7 +584,7 @@ def test_to_csv(client: EIA, tmp_path: Path) -> None:
 
 
 def test_to_excel(client: EIA, tmp_path: Path) -> None:
-    """``to_excel`` writes an .xlsx with plain (time-free) dates."""
+    """This function checks that ``to_excel`` writes an .xlsx with plain (time-free) dates."""
     path = client.to_excel(
         tmp_path / "out.xlsx", route="electricity/retail-sales", data="price"
     )
@@ -595,7 +595,7 @@ def test_to_excel(client: EIA, tmp_path: Path) -> None:
 
 
 def test_to_parquet(client: EIA, tmp_path: Path) -> None:
-    """``to_parquet`` writes a Parquet file that reads back intact."""
+    """This function checks that ``to_parquet`` writes a Parquet file that reads back intact."""
     path = client.to_parquet(
         tmp_path / "out.parquet", route="electricity/retail-sales", data="price"
     )
@@ -604,7 +604,7 @@ def test_to_parquet(client: EIA, tmp_path: Path) -> None:
 
 
 def test_to_json(client: EIA, tmp_path: Path) -> None:
-    """``to_json`` writes a list of record objects."""
+    """This function checks that ``to_json`` writes a list of record objects."""
     path = client.to_json(
         tmp_path / "out.json", route="electricity/retail-sales", data="price"
     )
@@ -619,7 +619,7 @@ def test_to_json(client: EIA, tmp_path: Path) -> None:
 
 
 def test_update_csv_first_run_writes_everything(client: EIA, tmp_path: Path) -> None:
-    """The first run writes the full extract to a fresh file."""
+    """This function checks that the first run writes the full extract to a fresh file."""
     path = tmp_path / "prices.csv"
     new = client.update_csv(path, route="electricity/retail-sales", data="price")
     assert path.exists()
@@ -628,7 +628,7 @@ def test_update_csv_first_run_writes_everything(client: EIA, tmp_path: Path) -> 
 
 
 def test_update_csv_appends_only_new(client: EIA, tmp_path: Path) -> None:
-    """A later run appends only observations not already stored."""
+    """This function checks that a later run appends only observations not already stored."""
     path = tmp_path / "prices.csv"
     seed = client.get_data("electricity/retail-sales", data="price").iloc[:1]
     seed.to_csv(path, index=False)
@@ -639,7 +639,7 @@ def test_update_csv_appends_only_new(client: EIA, tmp_path: Path) -> None:
 
 
 def test_update_csv_idempotent_second_run(client: EIA, tmp_path: Path) -> None:
-    """Running twice appends nothing the second time."""
+    """This function checks that running twice appends nothing the second time."""
     path = tmp_path / "prices.csv"
     client.update_csv(path, route="electricity/retail-sales", data="price")
     new = client.update_csv(path, route="electricity/retail-sales", data="price")
@@ -647,7 +647,7 @@ def test_update_csv_idempotent_second_run(client: EIA, tmp_path: Path) -> None:
 
 
 def test_update_csv_overwrites_revision(client: EIA, tmp_path: Path) -> None:
-    """A stale stored value is overwritten by the freshly fetched one."""
+    """This function checks that a stale stored value is overwritten by the freshly fetched one."""
     path = tmp_path / "prices.csv"
     stale = pd.DataFrame(
         {
@@ -672,7 +672,7 @@ def test_update_csv_overwrites_revision(client: EIA, tmp_path: Path) -> None:
 
 
 def test_new_observations_from_dataframe(client: EIA) -> None:
-    """Only rows missing from the given DataFrame are returned."""
+    """This function checks that only rows missing from the given DataFrame are returned."""
     full = client.get_data("electricity/retail-sales", data="price")
     have = full.iloc[:1]
     missing = client.new_observations(
@@ -682,7 +682,7 @@ def test_new_observations_from_dataframe(client: EIA) -> None:
 
 
 def test_new_observations_from_csv_path(client: EIA, tmp_path: Path) -> None:
-    """A long CSV path is accepted as the 'already extracted' source."""
+    """This function checks that a long CSV path is accepted as the 'already extracted' source."""
     path = tmp_path / "have.csv"
     client.get_data("electricity/retail-sales", data="price").iloc[:1].to_csv(
         path, index=False
@@ -694,7 +694,7 @@ def test_new_observations_from_csv_path(client: EIA, tmp_path: Path) -> None:
 
 
 def test_new_observations_up_to_date_is_empty(client: EIA) -> None:
-    """When nothing is missing, an empty frame is returned."""
+    """This function checks that when nothing is missing, an empty frame is returned."""
     full = client.get_data("electricity/retail-sales", data="price")
     assert client.new_observations(
         full, route="electricity/retail-sales", data="price"
@@ -702,7 +702,7 @@ def test_new_observations_up_to_date_is_empty(client: EIA) -> None:
 
 
 def test_new_observations_excludes_revisions_when_disabled(client: EIA) -> None:
-    """With include_revisions=False a changed value is not returned."""
+    """This function checks that with include_revisions=False a changed value is not returned."""
     full = client.get_data("electricity/retail-sales", data="price")
     stale = full.copy()
     stale.loc[stale.index[0], "price"] = 99999.0
@@ -718,7 +718,7 @@ def test_new_observations_excludes_revisions_when_disabled(client: EIA) -> None:
 def test_request_logs_without_the_key(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Request and status lines are logged, and the key never is."""
+    """This function checks that request and status lines are logged, and the key never is."""
     canary = "super-canary-key-123"
     eia = EIA(api_key=canary, requests_per_second=None)
     monkeypatch.setattr(
@@ -732,12 +732,12 @@ def test_request_logs_without_the_key(
 
 
 def test_transport_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A requests error, whose message quotes the URL, comes out with the key masked."""
+    """This function checks that a requests error, whose message quotes the URL, comes out with the key masked."""
     canary = "error-canary-key-321"
     eia = EIA(api_key=canary, requests_per_second=None)
 
     def _fail(*_a: Any, **_k: Any) -> None:
-        """Raise the kind of error a dead network gives, URL and key included."""
+        """This function raises the kind of error a dead network gives, URL and key included."""
         url = f"/v2/electricity?api_key={canary}"
         msg = f"HTTPSConnectionPool(host='api.eia.gov'): Max retries exceeded with url: {url}"
         raise requests.ConnectionError(msg)
@@ -751,20 +751,20 @@ def test_transport_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_async_http_status_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An httpx status error, which quotes the URL, comes out with the key masked."""
+    """This function checks that an httpx status error, which quotes the URL, comes out with the key masked."""
     canary = "async-canary-key-654"
     eia = client_module.AsyncEIA(api_key=canary, requests_per_second=None)
 
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any
     ) -> httpx.Response:
-        """Answer every request with a bare 502."""
+        """This function answers every request with a bare 502."""
         return httpx.Response(502, json={}, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Make one failing request, then close the client."""
+        """This function makes one failing request, then closes the client."""
         try:
             await eia._request("electricity", eia._params())
         finally:
@@ -782,7 +782,7 @@ def test_async_http_status_error_masks_the_key(monkeypatch: pytest.MonkeyPatch) 
 def test_http_library_logs_are_redacted(
     logger_name: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """URLs that urllib3/httpx log with the key in the query come out masked."""
+    """This function checks that URLs that urllib3/httpx log with the key in the query come out masked."""
     canary = "another-canary-456"
     EIA(api_key=canary)
     with caplog.at_level(logging.DEBUG, logger=logger_name):
@@ -794,7 +794,7 @@ def test_http_library_logs_are_redacted(
 
 
 def test_get_data_logs_summary(client: EIA, caplog: pytest.LogCaptureFixture) -> None:
-    """get_data reports rows and pages at INFO, each page at DEBUG."""
+    """This function checks that get_data reports rows and pages at INFO, each page at DEBUG."""
     with caplog.at_level(logging.DEBUG, logger="eia_api"):
         client.get_data("electricity/retail-sales", data="price", length=2)
     assert "Fetched 3 rows from electricity/retail-sales in 2 page(s)" in caplog.text
@@ -804,7 +804,7 @@ def test_get_data_logs_summary(client: EIA, caplog: pytest.LogCaptureFixture) ->
 def test_async_get_data_logs_summary(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The async client logs the same INFO summary as the sync one."""
+    """This function checks that the async client logs the same INFO summary as the sync one."""
     aeia = _async_client(monkeypatch)
     with caplog.at_level(logging.INFO, logger="eia_api"):
         asyncio.run(aeia.get_data("electricity/retail-sales", data="price"))
@@ -814,7 +814,7 @@ def test_async_get_data_logs_summary(
 def test_update_csv_logs_each_outcome(
     client: EIA, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """update_csv logs creating, then finding nothing new."""
+    """This function checks that update_csv logs creating, then finding nothing new."""
     path = tmp_path / "prices.csv"
     with caplog.at_level(logging.INFO, logger="eia_api"):
         client.update_csv(path, route="electricity/retail-sales", data="price")
@@ -826,7 +826,7 @@ def test_update_csv_logs_each_outcome(
 def test_redaction_masks_registered_key_outside_urls(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A registered key is masked even when it is not in a query string."""
+    """This function checks that a registered key is masked even when it is not in a query string."""
     canary = "plain-text-canary-789"
     EIA(api_key=canary)
     with caplog.at_level(logging.DEBUG, logger="eia_api"):
@@ -836,13 +836,13 @@ def test_redaction_masks_registered_key_outside_urls(
 
 
 def test_short_keys_are_not_registered() -> None:
-    """A tiny key is not masked as plain text, which would mangle other words."""
+    """This function checks that a tiny key is not masked as plain text, which would mangle other words."""
     EIA(api_key="k")
     assert "k" not in EIA._redact.secrets
 
 
 def test_get_data_default_shape_unchanged_by_new_options(client: EIA) -> None:
-    """Without the new flags the result keeps the raw API columns."""
+    """This function checks that without the new flags the result keeps the raw API columns."""
     frame = client.get_data(_ROUTE, data="price")
     assert list(frame.columns) == [
         "date",
@@ -855,7 +855,7 @@ def test_get_data_default_shape_unchanged_by_new_options(client: EIA) -> None:
 
 
 def test_get_data_tidy_single_measure(client: EIA) -> None:
-    """A single-measure query still carries the ``variable`` dimension."""
+    """This function checks that a single-measure query still carries the ``variable`` dimension."""
     frame = client.get_data(_ROUTE, data="price", tidy=True)
     _assert_tidy_dtypes(frame, ["stateid", "sectorid", "variable"])
     assert frame["variable"].unique().tolist() == ["price"]
@@ -865,7 +865,7 @@ def test_get_data_tidy_single_measure(client: EIA) -> None:
 
 
 def test_get_data_tidy_multi_measure(tclient: EIA) -> None:
-    """Measures melt into ``variable``; labels become ``<facet>_name``."""
+    """This function checks that measures melt into ``variable``; labels become ``<facet>_name``."""
     frame = tclient.get_data(_MULTI, data=["price", "sales", "customers"], tidy=True)
     dims = ["stateid", "stateid_name", "sectorid", "sectorid_name", "variable"]
     _assert_tidy_dtypes(frame, dims)
@@ -888,7 +888,7 @@ def test_get_data_tidy_multi_measure(tclient: EIA) -> None:
 
 
 def test_get_data_tidy_empty(client: EIA, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An empty result still has the tidy columns and dtypes."""
+    """This function checks that an empty result still has the tidy columns and dtypes."""
     monkeypatch.setattr(client, "_request", lambda *_a: {"total": "0", "data": []})
     frame = client.get_data(_ROUTE, data="price", tidy=True)
     assert frame.empty
@@ -896,7 +896,7 @@ def test_get_data_tidy_empty(client: EIA, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_get_data_as_polars(tclient: EIA) -> None:
-    """``as_polars`` returns a polars frame with the same columns."""
+    """This function checks that ``as_polars`` returns a polars frame with the same columns."""
     pl = pytest.importorskip("polars")
     pandas_frame = tclient.get_data(_MULTI, data=["price", "sales"], tidy=True)
     polars_frame = tclient.get_data(
@@ -913,7 +913,7 @@ def test_get_data_as_polars(tclient: EIA) -> None:
 def test_as_polars_missing_dependency(
     client: EIA, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without polars installed, ``as_polars`` explains how to get it."""
+    """This function checks that without polars installed, ``as_polars`` explains how to get it."""
     # A None entry in sys.modules makes ``import polars`` raise ImportError.
     monkeypatch.setitem(sys.modules, "polars", None)
     with pytest.raises(ImportError, match=r'pip install "pyeia-client\[polars\]"'):
@@ -923,7 +923,7 @@ def test_as_polars_missing_dependency(
 def test_async_get_data_tidy_matches_sync(
     client: EIA, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The async client returns the same tidy frame as the sync client."""
+    """This function checks that the async client returns the same tidy frame as the sync client."""
     eia = _async_client(monkeypatch)
     got = asyncio.run(eia.get_data(_ROUTE, data="price", tidy=True))
     want = client.get_data(_ROUTE, data="price", tidy=True)
@@ -931,7 +931,7 @@ def test_async_get_data_tidy_matches_sync(
 
 
 def test_async_get_data_as_polars(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The async client honours ``as_polars`` too."""
+    """This function checks that the async client honours ``as_polars`` too."""
     pl = pytest.importorskip("polars")
     eia = _async_client(monkeypatch)
     got = asyncio.run(eia.get_data(_ROUTE, data="price", tidy=True, as_polars=True))
@@ -940,14 +940,14 @@ def test_async_get_data_as_polars(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_to_parquet_tidy_round_trip(tclient: EIA, tmp_path: Path) -> None:
-    """A tidy Parquet extract reads back equal to the frame."""
+    """This function checks that a tidy Parquet extract reads back equal to the frame."""
     kwargs: dict[str, Any] = {"route": _MULTI, "data": ["price", "sales"], "tidy": True}
     path = tclient.to_parquet(tmp_path / "tidy.parquet", **kwargs)
     pd.testing.assert_frame_equal(pd.read_parquet(path), tclient.get_data(**kwargs))
 
 
 def test_to_parquet_default_round_trip(client: EIA, tmp_path: Path) -> None:
-    """A default-shape Parquet extract reads back equal to the frame."""
+    """This function checks that a default-shape Parquet extract reads back equal to the frame."""
     path = client.to_parquet(tmp_path / "d.parquet", route=_ROUTE, data="price")
     pd.testing.assert_frame_equal(
         pd.read_parquet(path), client.get_data(_ROUTE, data="price")
@@ -955,7 +955,7 @@ def test_to_parquet_default_round_trip(client: EIA, tmp_path: Path) -> None:
 
 
 def test_update_csv_tidy_first_run_and_idempotent(tclient: EIA, tmp_path: Path) -> None:
-    """Tidy update_csv writes everything once, then nothing."""
+    """This function checks that tidy update_csv writes everything once, then nothing."""
     path = tmp_path / "tidy.csv"
     first = tclient.update_csv(path, _MULTI, data=["price", "sales"], tidy=True)
     assert len(first) == 6
@@ -967,7 +967,7 @@ def test_update_csv_tidy_first_run_and_idempotent(tclient: EIA, tmp_path: Path) 
 
 
 def test_update_csv_tidy_appends_only_new(tclient: EIA, tmp_path: Path) -> None:
-    """Only rows missing from the tidy CSV are added."""
+    """This function checks that only rows missing from the tidy CSV are added."""
     path = tmp_path / "tidy.csv"
     full = tclient.get_data(_MULTI, data=["price", "sales"], tidy=True)
     full.iloc[:4].to_csv(path, index=False)
@@ -980,7 +980,7 @@ def test_update_csv_tidy_appends_only_new(tclient: EIA, tmp_path: Path) -> None:
 
 
 def test_update_csv_tidy_overwrites_revision(tclient: EIA, tmp_path: Path) -> None:
-    """A revised tidy value overwrites the stored one; history is kept."""
+    """This function checks that a revised tidy value overwrites the stored one; history is kept."""
     path = tmp_path / "tidy.csv"
     tclient.update_csv(path, _MULTI, data="price", tidy=True)
     stored = pd.read_csv(path)
@@ -1000,7 +1000,7 @@ def test_update_csv_tidy_overwrites_revision(tclient: EIA, tmp_path: Path) -> No
 
 
 def test_new_observations_tidy(tclient: EIA) -> None:
-    """new_observations works on a tidy in-memory extract."""
+    """This function checks that new_observations works on a tidy in-memory extract."""
     full = tclient.get_data(_MULTI, data="price", tidy=True)
     missing = tclient.new_observations(full.iloc[1:], _MULTI, data="price", tidy=True)
     pd.testing.assert_frame_equal(missing, full.iloc[:1].reset_index(drop=True))
@@ -1008,7 +1008,7 @@ def test_new_observations_tidy(tclient: EIA) -> None:
 
 
 def test_new_observations_nan_value_is_not_a_revision(tclient: EIA) -> None:
-    """A stored NaN that is still NaN is neither new nor revised."""
+    """This function checks that a stored NaN that is still NaN is neither new nor revised."""
     full = tclient.get_data(_MULTI, data="sales", tidy=True)
     assert full["value"].isna().any()
     assert tclient.new_observations(full, _MULTI, data="sales", tidy=True).empty
@@ -1018,7 +1018,7 @@ def test_new_observations_nan_value_is_not_a_revision(tclient: EIA) -> None:
 def test_update_csv_numeric_looking_keys_round_trip(
     tclient: EIA, tmp_path: Path, *, tidy: bool
 ) -> None:
-    """Facet ids like "01" survive the CSV round-trip; a rerun adds nothing."""
+    """This function checks that facet ids like "01" survive the CSV round-trip; a rerun adds nothing."""
     path = tmp_path / "plants.csv"
     tclient.update_csv(path, _PLANT_ROUTE, data="gen", tidy=tidy)
     assert tclient.update_csv(path, _PLANT_ROUTE, data="gen", tidy=tidy).empty
@@ -1029,7 +1029,7 @@ def test_update_csv_numeric_looking_keys_round_trip(
 def test_update_csv_local_hourly_keeps_both_dst_hours(
     tclient: EIA, tmp_path: Path, *, tidy: bool
 ) -> None:
-    """The repeated DST hour is a new row, not a revision of the first one."""
+    """This function checks that the repeated DST hour is a new row, not a revision of the first one."""
     path = tmp_path / "hourly.csv"
     full = tclient.get_data(_LOCAL_HOURLY_ROUTE, data="gen", tidy=tidy)
     assert full["date"].is_unique
@@ -1057,7 +1057,7 @@ _ClientClass = type[EIA] | type[client_module.AsyncEIA]
 @pytest.mark.parametrize("cls", _CLIENT_CLASSES)
 @pytest.mark.parametrize("name", ["cache_dir", "cache_ttl_hours"])
 def test_cache_arguments_are_gone(cls: _ClientClass, name: str) -> None:
-    """The removed cache arguments are rejected, and the sentinel is gone."""
+    """This function checks that the removed cache arguments are rejected, and the sentinel is gone."""
     kwargs: dict[str, Any] = {name: None}
     with pytest.raises(TypeError, match=name):
         cls(api_key="k", **kwargs)
@@ -1069,11 +1069,11 @@ _PAYLOAD = {"response": {"id": "electricity", "routes": []}}
 
 
 def _sync_fetch_twice(monkeypatch: pytest.MonkeyPatch, eia: EIA) -> int:
-    """Make the same request twice through a stub session; return HTTP calls."""
+    """This function makes the same request twice through a stub session and returns the HTTP call count."""
     calls: list[int] = []
 
     def _fake_get(*_a: Any, **_k: Any) -> _FakeResponse:
-        """Count the call and return the canned envelope."""
+        """This function counts the call and returns the canned envelope."""
         calls.append(1)
         return _FakeResponse(_PAYLOAD)
 
@@ -1086,20 +1086,20 @@ def _sync_fetch_twice(monkeypatch: pytest.MonkeyPatch, eia: EIA) -> int:
 def _async_fetch_twice(
     monkeypatch: pytest.MonkeyPatch, eia: client_module.AsyncEIA
 ) -> int:
-    """Make the same async request twice through a stub transport; count sends."""
+    """This function makes the same async request twice through a stub transport and counts the sends."""
     calls: list[int] = []
 
     async def _fake_send(
         _self: httpx.AsyncClient, request: httpx.Request, **_k: Any
     ) -> httpx.Response:
-        """Count the call and return the canned envelope."""
+        """This function counts the call and returns the canned envelope."""
         calls.append(1)
         return httpx.Response(200, json=_PAYLOAD, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Request twice, then close the lazily-created client."""
+        """This function requests twice, then closes the lazily-created client."""
         for _ in range(2):
             assert (
                 await eia._request("electricity", eia._params()) == _PAYLOAD["response"]
@@ -1113,7 +1113,7 @@ def _async_fetch_twice(
 def test_sync_repeat_calls_write_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Every sync call hits the network and nothing is written under home."""
+    """This function checks that every sync call hits the network and nothing is written under home."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     eia = EIA(api_key="k", requests_per_second=None)
     assert _sync_fetch_twice(monkeypatch, eia) == 2
@@ -1123,7 +1123,7 @@ def test_sync_repeat_calls_write_nothing(
 def test_async_repeat_calls_write_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Every async call hits the network and nothing is written under home."""
+    """This function checks that every async call hits the network and nothing is written under home."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     eia = client_module.AsyncEIA(api_key="k", requests_per_second=None)
     assert _async_fetch_twice(monkeypatch, eia) == 2
@@ -1134,7 +1134,7 @@ def test_async_repeat_calls_write_nothing(
 def test_update_csv_renamed_label_replaces_the_row(
     tclient: EIA, tmp_path: Path, *, tidy: bool
 ) -> None:
-    """A label EIA has since renamed updates the stored row, not a second one."""
+    """This function checks that a label EIA has since renamed updates the stored row, not a second one."""
     path = tmp_path / "labels.csv"
     tclient.update_csv(path, _MULTI, data="price", tidy=tidy)
     label = "stateid_name" if tidy else "stateDescription"
@@ -1157,7 +1157,7 @@ def test_update_csv_renamed_label_replaces_the_row(
 
 
 def test_get_data_rejects_non_mapping_facets(client: EIA) -> None:
-    """Facets that are not a mapping raise a clear ValueError, not AttributeError."""
+    """This function checks that facets that are not a mapping raise a clear ValueError, not AttributeError."""
     unparsed: Any = "{stateid: [CO, TX}"  # what Fire passes on for bad --facets
     with pytest.raises(ValueError, match="facets must be a mapping"):
         client.get_data(_ROUTE, data="price", facets=unparsed)
@@ -1167,7 +1167,7 @@ def test_get_data_rejects_non_mapping_facets(client: EIA) -> None:
 def test_get_data_accepts_scalar_facet_values(
     tclient: EIA, monkeypatch: pytest.MonkeyPatch, value: object
 ) -> None:
-    """A number (as Fire parses ``{plantid: 3}``) is sent as one facet value."""
+    """This function checks that a number (as Fire parses ``{plantid: 3}``) is sent as one facet value."""
     sent: list[list[tuple[str, str]]] = []
     serve = tclient._request
 
@@ -1187,7 +1187,7 @@ def test_get_data_accepts_scalar_facet_values(
 def test_to_excel_keeps_hourly_times(
     tclient: EIA, tmp_path: Path, *, tidy: bool
 ) -> None:
-    """Hourly timestamps keep their hour in Excel instead of collapsing to days."""
+    """This function checks that hourly timestamps keep their hour in Excel instead of collapsing to days."""
     path = tclient.to_excel(
         tmp_path / "hourly.xlsx", route=_LOCAL_HOURLY_ROUTE, data="gen", tidy=tidy
     )
@@ -1198,7 +1198,7 @@ def test_to_excel_keeps_hourly_times(
 
 
 def test_get_data_rejects_empty_facet_list(client: EIA) -> None:
-    """An empty facet list raises instead of silently fetching every value."""
+    """This function checks that an empty facet list raises instead of silently fetching every value."""
     with pytest.raises(ValueError, match="empty list"):
         client.get_data(_ROUTE, data="price", facets={"stateid": []})
 
@@ -1206,7 +1206,7 @@ def test_get_data_rejects_empty_facet_list(client: EIA) -> None:
 def test_update_csv_empty_first_fetch_writes_nothing(
     client: EIA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An empty first fetch leaves no file, so the next run can still fill it."""
+    """This function checks that an empty first fetch leaves no file, so the next run can still fill it."""
     path = tmp_path / "prices.csv"
     with monkeypatch.context() as patch:
         patch.setattr(fakes, "_ROWS", [])  # the API returns no rows
@@ -1222,16 +1222,16 @@ def test_update_csv_empty_first_fetch_writes_nothing(
 # Request limit
 # --------------------------------------------------------------------------- #
 class _Clock:
-    """A fake monotonic clock whose sleeps advance it and are recorded."""
+    """This class is a fake monotonic clock whose sleeps advance it and are recorded."""
 
     def __init__(self) -> None:
-        """Start at an arbitrary time with no sleeps."""
+        """This method starts at an arbitrary time with no sleeps."""
         self.t = 1000.0
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
         """
-        Return the current fake time.
+        This method returns the current fake time.
 
         Returns:
             float: Seconds on the fake clock.
@@ -1240,7 +1240,7 @@ class _Clock:
 
     def sleep(self, seconds: float) -> None:
         """
-        Record a sleep and move the clock on, as a real sleep would.
+        This method records a sleep and moves the clock on, as a real sleep would.
 
         Args:
             seconds (float): The requested sleep.
@@ -1250,7 +1250,7 @@ class _Clock:
 
     async def asleep(self, seconds: float) -> None:
         """
-        Async twin of :meth:`sleep`.
+        This method is the async twin of :meth:`sleep`.
 
         Args:
             seconds (float): The requested sleep.
@@ -1261,7 +1261,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     """
-    Replace the clock and both sleeps with a recording fake.
+    This function replaces the clock and both sleeps with a recording fake.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Undoes the patches after the test.
@@ -1277,7 +1277,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 
 def test_rate_limit_constant() -> None:
-    """RATE_LIMIT is 2 requests per second and says it is the client's choice."""
+    """This function checks that RATE_LIMIT is 2 requests per second and says it is the client's choice."""
     assert eia_api.RATE_LIMIT is client_module.RATE_LIMIT
     assert client_module.RATE_LIMIT.interval == pytest.approx(0.5)
     assert "no published limit" in client_module.RATE_LIMIT.source
@@ -1287,7 +1287,7 @@ def test_rate_limit_constant() -> None:
 @pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 @pytest.mark.parametrize("rate", [None, 0])
 def test_default_and_none_rate_is_the_limit(cls: type[Any], rate: float | None) -> None:
-    """The default, ``None`` and ``0`` all mean the limit's rate: never unthrottled."""
+    """This function checks that the default, ``None`` and ``0`` all mean the limit's rate: never unthrottled."""
     eia = cls(api_key="k", requests_per_second=rate)
     assert eia._throttle.interval == pytest.approx(client_module.RATE_LIMIT.interval)
     assert cls(api_key="k")._throttle.interval == pytest.approx(0.5)
@@ -1295,20 +1295,20 @@ def test_default_and_none_rate_is_the_limit(cls: type[Any], rate: float | None) 
 
 @pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 def test_faster_rate_raises(cls: type[Any]) -> None:
-    """Asking for more than the limit fails when the client is built."""
+    """This function checks that asking for more than the limit fails when the client is built."""
     with pytest.raises(RateLimitError, match="exceeds the provider's limit"):
         cls(api_key="k", requests_per_second=9.0)
 
 
 @pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 def test_slower_rate_is_kept(cls: type[Any]) -> None:
-    """A rate below the limit is honoured as given."""
+    """This function checks that a rate below the limit is honoured as given."""
     eia = cls(api_key="k", requests_per_second=0.25)
     assert eia._throttle.interval == pytest.approx(4.0)
 
 
 def test_sync_and_async_share_one_budget(clock: _Clock) -> None:
-    """Every client in the process draws on the api.eia.gov budget."""
+    """This function checks that every client in the process draws on the api.eia.gov budget."""
     first = EIA(api_key="k")
     second = client_module.AsyncEIA(api_key="k")
     assert first._throttle._state is second._throttle._state
@@ -1320,7 +1320,7 @@ def test_sync_and_async_share_one_budget(clock: _Clock) -> None:
 def test_sync_requests_are_spaced(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Back-to-back sync requests are 0.5 s apart."""
+    """This function checks that Back-to-back sync requests are 0.5 s apart."""
     eia = EIA(api_key="k")
     monkeypatch.setattr(
         eia.session, "get", lambda *a, **k: _FakeResponse({"response": {}})
@@ -1333,7 +1333,7 @@ def test_sync_requests_are_spaced(
 def test_repeat_requests_all_wait(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The same request repeated goes to the API and waits its turn each time."""
+    """This function checks that the same request repeated goes to the API and waits its turn each time."""
     eia = EIA(api_key="k")
     monkeypatch.setattr(
         eia.session, "get", lambda *a, **k: _FakeResponse({"response": {}})
@@ -1344,13 +1344,13 @@ def test_repeat_requests_all_wait(
 
 
 def test_sync_paging_waits_before_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every page of a paginated query (and its metadata call) is throttled."""
+    """This function checks that every page of a paginated query (and its metadata call) is throttled."""
     eia = EIA(api_key="k")
     gets = {"n": 0}
     waits = {"n": 0}
 
     def _fake_get(url: str, params: list[tuple[str, str]], **_k: Any) -> _FakeResponse:
-        """Answer from the synthetic API and count the call."""
+        """This function answers from the synthetic API and counts the call."""
         gets["n"] += 1
         endpoint = url.removeprefix(client_module._BASE_URL).strip("/")
         return _FakeResponse({"response": _fake_request(endpoint, params)})
@@ -1365,13 +1365,13 @@ def test_sync_paging_waits_before_every_page(monkeypatch: pytest.MonkeyPatch) ->
 
 
 class _StatusResponse(_FakeResponse):
-    """A canned response with a chosen status and headers."""
+    """This class is a canned response with a chosen status and headers."""
 
     def __init__(
         self, status: int, payload: dict[str, Any], headers: dict[str, str]
     ) -> None:
         """
-        Store the status, payload and headers.
+        This method stores the status, payload and headers.
 
         Args:
             status (int): The HTTP status.
@@ -1386,7 +1386,7 @@ class _StatusResponse(_FakeResponse):
 def test_sync_retry_waits_on_throttle_and_retry_after(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 429 is retried after its full Retry-After, and the retry is throttled."""
+    """This function checks that a 429 is retried after its full Retry-After, and the retry is throttled."""
     eia = EIA(api_key="k")
     answers = [
         _StatusResponse(429, {}, {"Retry-After": "90"}),
@@ -1396,7 +1396,7 @@ def test_sync_retry_waits_on_throttle_and_retry_after(
     real_wait = eia._throttle.wait
 
     def _counting_wait() -> None:
-        """Count the throttle wait, then do it."""
+        """This function counts the throttle wait, then does it."""
         waits["n"] += 1
         real_wait()
 
@@ -1410,13 +1410,13 @@ def test_sync_retry_waits_on_throttle_and_retry_after(
 def test_sync_transport_error_is_retried_and_redacted(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Connection failures are retried; the last one is raised with the key masked."""
+    """This function checks that connection failures are retried; the last one is raised with the key masked."""
     canary = "SECRETKEY123"
     eia = EIA(api_key=canary)
     calls = {"n": 0}
 
     def _fail(*_a: Any, **_k: Any) -> _FakeResponse:
-        """Fail like a dropped connection whose message quotes the URL."""
+        """This function fails like a dropped connection whose message quotes the URL."""
         calls["n"] += 1
         msg = f"connection dropped for /v2/x?api_key={canary}"
         raise requests.ConnectionError(msg)
@@ -1432,7 +1432,7 @@ def test_sync_transport_error_is_retried_and_redacted(
 def test_async_requests_and_retries_are_throttled(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Async requests are spaced, and a retried 503 waits on the throttle again."""
+    """This function checks that async requests are spaced, and a retried 503 waits on the throttle again."""
     eia = client_module.AsyncEIA(api_key="k")
     statuses = [503, 200, 200]
     sent = {"n": 0}
@@ -1440,7 +1440,7 @@ def test_async_requests_and_retries_are_throttled(
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any
     ) -> httpx.Response:
-        """Answer with the next canned status."""
+        """This function answers with the next canned status."""
         sent["n"] += 1
         return httpx.Response(
             statuses.pop(0),
@@ -1452,7 +1452,7 @@ def test_async_requests_and_retries_are_throttled(
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Make two requests, then close the client."""
+        """This function makes two requests, then closes the client."""
         await eia._request("electricity", eia._params())  # 503, then 200
         await eia._request("electricity", eia._params())
         await eia.aclose()
@@ -1466,19 +1466,19 @@ def test_async_requests_and_retries_are_throttled(
 def test_async_concurrent_requests_queue(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Concurrent async requests leave the client 0.5 s apart."""
+    """This function checks that concurrent async requests leave the client 0.5 s apart."""
     eia = client_module.AsyncEIA(api_key="k")
 
     async def _fake_send(
         self: httpx.AsyncClient, request: httpx.Request, **_k: Any
     ) -> httpx.Response:
-        """Return an empty envelope."""
+        """This function returns an empty envelope."""
         return httpx.Response(200, json={"response": {}}, request=request)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", _fake_send)
 
     async def _run() -> None:
-        """Fire three requests at once, then close the client."""
+        """This function fires three requests at once, then closes the client."""
         await asyncio.gather(*(eia._request(r, eia._params()) for r in ("a", "b", "c")))
         await eia.aclose()
 

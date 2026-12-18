@@ -1,22 +1,22 @@
 """
-Fakes shared by the tests: a synthetic in-memory EIA API.
+This module provides fakes shared by the tests: a synthetic in-memory EIA API.
 
 It mimics the real EIA route/metadata/data envelope and is fed to the client
 either by monkeypatching :meth:`EIA._request` (the single HTTP choke point) or
 by stubbing the ``requests.Session`` used underneath it.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any  # For type hints
 
-from eia_api import client as client_module
+from eia_api import client as client_module  # For the async client class
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable  # For the request function type
 
-    import pandas as pd
-    import pytest
+    import pandas as pd  # For the DataFrame type
+    import pytest  # For the monkeypatch type
 
 
 # --------------------------------------------------------------------------- #
@@ -51,7 +51,7 @@ _ROWS: list[dict[str, Any]] = [
 
 
 def _fake_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
-    """Return a canned ``response`` object for each mocked endpoint."""
+    """This function returns a canned ``response`` object for each mocked endpoint."""
     lookup = dict(params)  # offset/length appear once, so a dict is enough here
     if not endpoint:
         return {
@@ -145,28 +145,28 @@ def _fake_request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any
 
 
 class _FakeResponse:
-    """Minimal stand-in for a :class:`requests.Response`."""
+    """This class is a minimal stand-in for a :class:`requests.Response`."""
 
     # Read by the client's debug log line after each request.
     status_code = 200
 
     def __init__(self, payload: dict[str, Any]) -> None:
-        """Store the canned JSON ``payload``."""
+        """This method stores the canned JSON ``payload``."""
         self._payload = payload
 
     def json(self) -> dict[str, Any]:
-        """Return the canned payload."""
+        """This method returns the canned payload."""
         return self._payload
 
     def raise_for_status(self) -> None:
-        """No-op; canned responses are always considered successful."""
+        """This method does nothing; canned responses are always considered successful."""
 
 
 _ROUTE = "electricity/retail-sales"
 
 
 def _async_client(monkeypatch: pytest.MonkeyPatch) -> client_module.AsyncEIA:
-    """An AsyncEIA whose ``_request`` is the offline synthetic API."""
+    """This function returns an AsyncEIA whose ``_request`` is the offline synthetic API."""
     eia = client_module.AsyncEIA(api_key="test-key")
 
     async def _areq(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
@@ -248,7 +248,7 @@ _EXTRA_MEASURES = {"price", "sales", "customers", "gen"}
 def _tidy_request(
     rows: dict[str, list[dict[str, Any]]],
 ) -> Callable[[str, list[tuple[str, str]]], dict[str, Any]]:
-    """Extend the synthetic API with extra data routes serving ``rows``."""
+    """This function extends the synthetic API with extra data routes serving ``rows``."""
 
     def _request(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
         route = endpoint.removesuffix("/data")
@@ -264,7 +264,7 @@ def _tidy_request(
 
 
 def _assert_tidy_dtypes(frame: pd.DataFrame, dims: list[str]) -> None:
-    """Check the exact tidy columns, their order and dtypes."""
+    """This function checks the exact tidy columns, their order and dtypes."""
     assert list(frame.columns) == ["date", *dims, "value", "unit"]
     assert frame["date"].dtype == "datetime64[ns]"
     for col in dims:

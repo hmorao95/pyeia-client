@@ -1,21 +1,21 @@
-"""Tests for :mod:`eia_api.frames`: snake-case names and the tidy shape."""
+"""This module tests :mod:`eia_api.frames`: snake-case names and the tidy shape."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import pandas as pd
+import pandas as pd  # For building the test frames
 
-from eia_api import frames
+from eia_api import frames  # For the snake-case and tidy helpers
 
 
 def test_snake_case_names() -> None:
-    """API column names become snake_case dimension names."""
+    """This function checks that API column names become snake_case dimension names."""
     assert frames._snake("stateDescription") == "state_description"
     assert frames._snake("area-name") == "area_name"
     assert frames._snake("stateid") == "stateid"
 
 
 def test_to_tidy_uses_lone_units_column() -> None:
-    """Routes with a single ``units`` column take the unit from it."""
+    """This function checks that routes with a single ``units`` column take the unit from it."""
     raw = pd.DataFrame(
         {
             "date": pd.to_datetime(["2020-01-02"]),
@@ -31,7 +31,7 @@ def test_to_tidy_uses_lone_units_column() -> None:
 
 
 def test_to_tidy_blank_unit_is_na() -> None:
-    """An empty unit string is reported as missing."""
+    """This function checks that an empty unit string is reported as missing."""
     raw = pd.DataFrame(
         {
             "date": pd.to_datetime(["2020-01-01"]),

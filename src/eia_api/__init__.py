@@ -1,5 +1,5 @@
 """
-Public package interface for :mod:`eia_api`.
+This module is the public package interface for :mod:`eia_api`.
 
 This package wraps the U.S. Energy Information Administration (EIA) API v2. The
 implementation lives in :mod:`eia_api.client` (the clients),
@@ -20,11 +20,11 @@ Exports:
     main: Entry point for the ``python-fire`` command-line interface.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from eia_api.cli import main
-from eia_api.client import EIA, RATE_LIMIT, AsyncEIA
-from eia_api.models import Route
+from eia_api.cli import main  # For re-exporting the CLI entry point
+from eia_api.client import EIA, RATE_LIMIT, AsyncEIA  # For the public clients and limit
+from eia_api.models import Route  # For re-exporting the route record
 
 #: The package version (also in pyproject.toml and CITATION.cff).
 __version__ = "0.7.1"

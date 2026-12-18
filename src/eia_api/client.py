@@ -1,5 +1,5 @@
 """
-Client for the U.S. Energy Information Administration (EIA) API v2.
+This module provides the client for the U.S. Energy Information Administration (EIA) API v2.
 
 The EIA publishes energy statistics — electricity, petroleum, natural gas, coal,
 nuclear, renewables and more — behind a single versioned REST API rooted at
@@ -48,46 +48,50 @@ Example:
     >>> eia.to_csv("retail_price.csv", route="electricity/retail-sales", data="price")
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import os  # Reads the EIA_API_KEY environment variable as a key fallback.
-from pathlib import Path  # Cross-platform filesystem paths for the outputs.
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload  # Typing helpers.
+import os  # For the EIA_API_KEY environment variable
+from pathlib import Path  # For the output file paths
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload  # For type hints
 
-import httpx  # Async HTTP client backing :class:`AsyncEIA`.
-import pandas as pd  # The core tabular data type used throughout the module.
-import requests  # HTTP client for calling the EIA REST API.
-from wrapkit.client import AsyncBaseClient, BaseClient  # Session, throttle, retries.
-from wrapkit.http import RateLimit  # The request limit.
+import httpx  # For the async client and its errors
+import pandas as pd  # For the DataFrames the client returns
+import requests  # For the sync session and its errors
+from wrapkit.client import AsyncBaseClient, BaseClient  # For the shared client bases
+from wrapkit.http import RateLimit  # For the API's request limit
 from wrapkit.incremental import (  # Shared new/revised-row logic.
-    read_existing,
-    select_new,
-    upsert,
+    read_existing,  # For loading the stored extract
+    select_new,  # For picking the new and revised rows
+    upsert,  # For merging the new rows into the CSV
 )
-from wrapkit.io import write_frame  # Shared CSV/Excel/Parquet/JSON writer.
-from wrapkit.log import package_logger  # The package logger.
+from wrapkit.io import write_frame  # For the CSV/Excel/Parquet/JSON writers
+from wrapkit.log import package_logger  # For the package logger
 
 from eia_api.frames import (
-    _LABEL_COLUMN,
-    _TIDY_VALUE_COLUMNS,
-    _data_columns_frame,
-    _finish,
-    _parse_period_series,
-    _routes_frame,
-    _rows_to_frame,
+    _LABEL_COLUMN,  # For the facet label column suffix
+    _TIDY_VALUE_COLUMNS,  # For the tidy value columns
+    _data_columns_frame,  # For the value-column listing
+    _finish,  # For the opt-in output options
+    _parse_period_series,  # For parsing period labels
+    _routes_frame,  # For the child-route listing
+    _rows_to_frame,  # For turning rows into a DataFrame
 )
-from eia_api.incremental import _has_content
-from eia_api.query import _encode_data_params, _norm_route, _total_sort
+from eia_api.incremental import _has_content  # For spotting an empty stored CSV
+from eia_api.query import (
+    _encode_data_params,  # For encoding the data parameters
+    _norm_route,  # For canonical route paths
+    _total_sort,  # For the stable sort keys
+)
 
 if TYPE_CHECKING:
     # Imported only for type checking to keep the runtime import graph small;
     # these names are used purely in annotations.
-    import logging
-    from collections.abc import Iterable, Mapping, Sequence
+    import logging  # For the logger type
+    from collections.abc import Iterable, Mapping, Sequence  # For argument types
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
-    import polars as pl
-    from wrapkit.log import RedactFilter
+    import polars as pl  # For the polars return type
+    from wrapkit.log import RedactFilter  # For the key redaction filter type
 
 
 # Root of the versioned API. Every route path is appended to this base, and the
@@ -139,7 +143,7 @@ _log = package_logger("eia_api")
 
 def _redacted(exc: Exception, redact: RedactFilter) -> Exception:
     """
-    Copy an HTTP status error with the API key masked in its message.
+    This function copies an HTTP status error with the API key masked in its message.
 
     The messages of ``requests`` and ``httpx`` errors quote the request URL,
     whose query string carries the key; the CLI prints that message and a
@@ -170,7 +174,7 @@ def _redacted(exc: Exception, redact: RedactFilter) -> Exception:
 
 class _EIABase:
     """
-    The settings and hooks the sync and async clients share.
+    This class holds the settings and hooks the sync and async clients share.
 
     The class attributes are the settings wrapkit's
     :class:`~wrapkit.client.BaseClient` and
@@ -210,7 +214,7 @@ class _EIABase:
     @property
     def api_key(self) -> str | None:
         """
-        The EIA API key, or ``None`` when there is none.
+        This method returns the EIA API key, or ``None`` when there is none.
 
         Assigning a key registers it with the redaction filter, so a key set
         after construction is masked too.
@@ -223,7 +227,7 @@ class _EIABase:
     @api_key.setter
     def api_key(self, value: str | None) -> None:
         """
-        Set the key and register it with the redaction filter.
+        This method sets the key and registers it with the redaction filter.
 
         Args:
             value (str | None): The new key, or ``None`` for none.
@@ -233,7 +237,7 @@ class _EIABase:
 
     def _resolve_key(self, api_key: str | None) -> str | None:  # ruff: ignore[no-self-use] - a wrapkit hook
         """
-        Return the key to use: the one given, else ``EIA_API_KEY``.
+        This method returns the key to use: the one given, else ``EIA_API_KEY``.
 
         Unlike wrapkit's default, an empty ``api_key`` also falls back to the
         environment, and the key is used as given (not stripped), as before.
@@ -249,7 +253,7 @@ class _EIABase:
 
     def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
         """
-        Accept every answer: ``_decode_json`` reads it.
+        This method accepts every answer: ``_decode_json`` reads it.
 
         EIA reports a bad key or an unknown route in a top-level ``error``
         field, often with a 200 or 403, so the body is read before the status.
@@ -264,7 +268,7 @@ class _EIABase:
         self, resp: requests.Response | httpx.Response, label: str
     ) -> dict[str, Any]:
         """
-        Return an answer's ``response`` object, or raise for an error.
+        This method returns an answer's ``response`` object, or raises for an error.
 
         Args:
             resp (requests.Response | httpx.Response): The answer.
@@ -295,7 +299,7 @@ class _EIABase:
 
 class EIA(_EIABase, BaseClient):
     """
-    Client for browsing and downloading data from the EIA API v2.
+    This class is a client for browsing and downloading data from the EIA API v2.
 
     This class is the main entry point of the package. A single instance can
     authenticate, walk the route tree, inspect a dataset's facets and columns,
@@ -347,7 +351,7 @@ class EIA(_EIABase, BaseClient):
         session: requests.Session | None = None,
     ) -> None:
         """
-        Initialise the client and prepare its HTTP session.
+        This method initialises the client and prepares its HTTP session.
 
         See the class docstring for a description of each argument. The
         constructor performs no network access; it only resolves the API key,
@@ -387,7 +391,7 @@ class EIA(_EIABase, BaseClient):
     @staticmethod
     def _normalize_route(route: str) -> str:
         """
-        Canonicalise a user-supplied route path.
+        This method canonicalises a user-supplied route path.
 
         Trims surrounding slashes and whitespace and drops a trailing ``/data``
         segment, so ``"/electricity/retail-sales/data/"`` and
@@ -408,7 +412,7 @@ class EIA(_EIABase, BaseClient):
         self, endpoint: str, params: Sequence[tuple[str, str]]
     ) -> dict[str, Any]:
         """
-        Perform one GET against the API and return its ``response`` object.
+        This method performs one GET against the API and returns its ``response`` object.
 
         Every call goes to the API; nothing is stored. EIA reports problems
         as a top-level ``error`` field (e.g. a missing or invalid key) rather
@@ -438,7 +442,7 @@ class EIA(_EIABase, BaseClient):
 
     def _params(self, extra: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
         """
-        Build the base parameter list, injecting the (validated) API key.
+        This method builds the base parameter list, injecting the (validated) API key.
 
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
@@ -464,7 +468,7 @@ class EIA(_EIABase, BaseClient):
     # ------------------------------------------------------------------ #
     def metadata(self, route: str = "") -> dict[str, Any]:
         """
-        Return the raw metadata object for a route.
+        This method returns the raw metadata object for a route.
 
         Requesting a route *without* its ``/data`` endpoint returns metadata: for
         a parent route a list of child ``routes``; for a leaf dataset the
@@ -488,7 +492,7 @@ class EIA(_EIABase, BaseClient):
 
     def browse(self, route: str = "") -> pd.DataFrame:
         """
-        List the child routes beneath a route.
+        This method lists the child routes beneath a route.
 
         Use this to walk the API tree from the top level down to a dataset. A
         leaf dataset has no child routes, so an empty frame there is the signal to
@@ -505,7 +509,7 @@ class EIA(_EIABase, BaseClient):
 
     def frequencies(self, route: str) -> pd.DataFrame:
         """
-        List the frequencies (periodicities) a dataset supports.
+        This method lists the frequencies (periodicities) a dataset supports.
 
         Args:
             route (str): Dataset route path.
@@ -519,7 +523,7 @@ class EIA(_EIABase, BaseClient):
 
     def facets(self, route: str) -> pd.DataFrame:
         """
-        List the facets (filtering dimensions) a dataset exposes.
+        This method lists the facets (filtering dimensions) a dataset exposes.
 
         Each facet is a dimension such as ``stateid`` or ``sectorid`` whose values
         can be passed to the ``facets`` argument of :meth:`get_data`. Use
@@ -537,7 +541,7 @@ class EIA(_EIABase, BaseClient):
 
     def data_columns(self, route: str) -> pd.DataFrame:
         """
-        List the value columns a dataset offers for the ``data`` argument.
+        This method lists the value columns a dataset offers for the ``data`` argument.
 
         These are the measured quantities (e.g. ``price``, ``revenue``,
         ``sales``) that :meth:`get_data` requests via ``data[]``. Passing
@@ -554,7 +558,7 @@ class EIA(_EIABase, BaseClient):
 
     def facet_values(self, route: str, facet_id: str) -> pd.DataFrame:
         """
-        List the allowed values of a single facet.
+        This method lists the allowed values of a single facet.
 
         Args:
             route (str): Dataset route path.
@@ -574,7 +578,7 @@ class EIA(_EIABase, BaseClient):
     # ------------------------------------------------------------------ #
     def _resolve_data(self, route: str, data: str | Iterable[str] | None) -> list[str]:
         """
-        Resolve the requested value columns, defaulting to every column.
+        This method resolves the requested value columns, defaulting to every column.
 
         A single column may be given as a plain string. ``None`` asks the API
         (via :meth:`data_columns`) for every value column the dataset exposes, so
@@ -597,7 +601,7 @@ class EIA(_EIABase, BaseClient):
     @staticmethod
     def _parse_period(period: pd.Series) -> pd.Series:
         """
-        Parse EIA period labels of any frequency into period-start Timestamps.
+        This method parses EIA period labels of any frequency into period-start Timestamps.
 
         EIA period labels vary by frequency: a bare year (``"2020"``), a month
         (``"2020-03"``), a quarter (``"2020-Q1"``), a date (``"2020-03-15"``) or
@@ -686,7 +690,7 @@ class EIA(_EIABase, BaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Fetch a dataset's rows into a tidy DataFrame, paginating as needed.
+        This method fetches a dataset's rows into a tidy DataFrame, paginating as needed.
 
         Requests the ``/data`` endpoint of ``route`` and follows the API's
         pagination until the whole result (or ``max_rows``) is retrieved, since a
@@ -785,7 +789,7 @@ class EIA(_EIABase, BaseClient):
         max_rows: int | None,
     ) -> list[dict[str, Any]]:
         """
-        Fetch successive pages of a data query and accumulate the rows.
+        This method fetches successive pages of a data query and accumulates the rows.
 
         Loops the ``/data`` endpoint, advancing ``offset`` by the page size until
         a short page arrives, the reported ``total`` is reached, or ``max_rows``
@@ -860,7 +864,7 @@ class EIA(_EIABase, BaseClient):
         length: int,
     ) -> list[tuple[str, str]]:
         """
-        Encode a data query into the API's bracketed query parameters.
+        This method encodes a data query into the API's bracketed query parameters.
 
         The EIA API expects repeated bracketed keys (``data[]``,
         ``facets[<id>][]``, ``sort[<i>][column]``), which are represented here as
@@ -893,7 +897,7 @@ class EIA(_EIABase, BaseClient):
     @staticmethod
     def _to_frame(rows: list[dict[str, Any]], columns: list[str]) -> pd.DataFrame:
         """
-        Assemble the tidy DataFrame from accumulated rows.
+        This method assembles the tidy DataFrame from accumulated rows.
 
         Coerces the requested value columns to numbers (the API returns them as
         strings) and inserts a parsed ``date`` column ahead of the raw
@@ -913,7 +917,7 @@ class EIA(_EIABase, BaseClient):
     # ------------------------------------------------------------------ #
     def to_csv(self, path: str | Path, **kwargs: Any) -> Path:
         """
-        Fetch data and write it to a CSV file in one step.
+        This method fetches data and writes it to a CSV file in one step.
 
         A thin convenience wrapper around :meth:`get_data` that forwards its
         keyword arguments and persists the tidy result.
@@ -933,7 +937,7 @@ class EIA(_EIABase, BaseClient):
 
     def to_excel(self, path: str | Path, **kwargs: Any) -> Path:
         """
-        Fetch data and write it to an Excel (.xlsx) workbook in one step.
+        This method fetches data and writes it to an Excel (.xlsx) workbook in one step.
 
         The Excel counterpart of :meth:`to_csv`, using the bundled ``openpyxl``
         engine. A parsed ``date`` column that holds only midnights (daily and
@@ -963,7 +967,7 @@ class EIA(_EIABase, BaseClient):
 
     def to_parquet(self, path: str | Path, **kwargs: Any) -> Path:
         """
-        Fetch data and write it to a Parquet file in one step.
+        This method fetches data and writes it to a Parquet file in one step.
 
         The Parquet counterpart of :meth:`to_csv`, using the bundled ``pyarrow``
         engine. Handy for dropping extracts straight into a data pipeline.
@@ -983,7 +987,7 @@ class EIA(_EIABase, BaseClient):
 
     def to_json(self, path: str | Path, **kwargs: Any) -> Path:
         """
-        Fetch data and write it to a JSON file in one step.
+        This method fetches data and writes it to a JSON file in one step.
 
         Writes a list of record objects (one per row), with dates in ISO format.
 
@@ -1006,7 +1010,7 @@ class EIA(_EIABase, BaseClient):
     @classmethod
     def _key_columns(cls, frame: pd.DataFrame, value_cols: Iterable[str]) -> list[str]:
         """
-        Return the columns that identify a row (period plus facet columns).
+        This method returns the columns that identify a row (period plus facet columns).
 
         A row's identity is everything that is not a measured value: the parsed
         ``date`` is derived from ``period`` and so is excluded, as are the
@@ -1031,7 +1035,7 @@ class EIA(_EIABase, BaseClient):
         cls, frame: pd.DataFrame, value_cols: list[str], *, tidy: bool
     ) -> tuple[list[str], list[str], list[str]]:
         """
-        Return a frame's key columns, compared values and facet label columns.
+        This method returns a frame's key columns, compared values and facet label columns.
 
         In the default shape the key is ``period`` plus the facet columns and the
         compared values are the requested measures. In the tidy shape there is no
@@ -1080,7 +1084,7 @@ class EIA(_EIABase, BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Fetch only the observations missing from an already-extracted set.
+        This method fetches only the observations missing from an already-extracted set.
 
         Given what has already been pulled (an in-memory long DataFrame or a path
         to a long CSV), this fetches the latest data and returns only the rows not
@@ -1139,7 +1143,7 @@ class EIA(_EIABase, BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Incrementally update a long-format CSV with new and revised rows.
+        This method incrementally updates a long-format CSV with new and revised rows.
 
         On the first run (the file does not yet exist) this writes the full
         extract. On later runs it reads what was already saved, fetches the latest
@@ -1210,7 +1214,7 @@ class EIA(_EIABase, BaseClient):
 
 class AsyncEIA(_EIABase, AsyncBaseClient):
     """
-    Async counterpart of :class:`EIA`, backed by ``httpx.AsyncClient``.
+    This class is the async counterpart of :class:`EIA`, backed by ``httpx.AsyncClient``.
 
     Mirrors the read surface of :class:`EIA` — route browsing, metadata
     inspection and :meth:`get_data` (with the same automatic pagination, facet
@@ -1253,7 +1257,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """
-        Initialise the async client; see the class docstring for the arguments.
+        This method initialises the async client; see the class docstring for the arguments.
 
         Args:
             api_key (str | None): API key, or ``None`` to read ``EIA_API_KEY``.
@@ -1274,7 +1278,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     def _params(self, extra: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
         """
-        Build the base parameter list, injecting the (validated) API key.
+        This method builds the base parameter list, injecting the (validated) API key.
 
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
@@ -1299,7 +1303,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         self, endpoint: str, params: Sequence[tuple[str, str]]
     ) -> dict[str, Any]:
         """
-        Perform one async GET against the API and return its ``response`` object.
+        This method performs one async GET against the API and returns its ``response`` object.
 
         The sync/async twin of :meth:`EIA._request`: it throttles, calls the
         API over httpx, surfaces the API's top-level ``error`` field as a clear
@@ -1323,7 +1327,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def metadata(self, route: str = "") -> dict[str, Any]:
         """
-        Return the raw metadata object for a route (async :meth:`EIA.metadata`).
+        This method returns the raw metadata object for a route (async :meth:`EIA.metadata`).
 
         Args:
             route (str): Route path, ``""`` for the top level. Any trailing
@@ -1341,7 +1345,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def browse(self, route: str = "") -> pd.DataFrame:
         """
-        List the child routes beneath a route (async :meth:`EIA.browse`).
+        This method lists the child routes beneath a route (async :meth:`EIA.browse`).
 
         Args:
             route (str): Route path to list beneath (``""`` for the top level).
@@ -1353,7 +1357,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def frequencies(self, route: str) -> pd.DataFrame:
         """
-        List a dataset's frequencies (async :meth:`EIA.frequencies`).
+        This method lists a dataset's frequencies (async :meth:`EIA.frequencies`).
 
         Args:
             route (str): Dataset route path.
@@ -1366,7 +1370,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def facets(self, route: str) -> pd.DataFrame:
         """
-        List a dataset's facets (async :meth:`EIA.facets`).
+        This method lists a dataset's facets (async :meth:`EIA.facets`).
 
         Args:
             route (str): Dataset route path.
@@ -1379,7 +1383,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def data_columns(self, route: str) -> pd.DataFrame:
         """
-        List a dataset's value columns (async :meth:`EIA.data_columns`).
+        This method lists a dataset's value columns (async :meth:`EIA.data_columns`).
 
         Args:
             route (str): Dataset route path.
@@ -1391,7 +1395,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
     async def facet_values(self, route: str, facet_id: str) -> pd.DataFrame:
         """
-        List a facet's allowed values (async :meth:`EIA.facet_values`).
+        This method lists a facet's allowed values (async :meth:`EIA.facet_values`).
 
         Args:
             route (str): Dataset route path.
@@ -1408,7 +1412,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         self, route: str, data: str | Iterable[str] | None
     ) -> list[str]:
         """
-        Resolve requested value columns, defaulting to all (async twin).
+        This method resolves requested value columns, defaulting to all (async twin).
 
         Args:
             route (str): Dataset route path.
@@ -1495,7 +1499,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Fetch a dataset's rows into a tidy DataFrame (async :meth:`EIA.get_data`).
+        This method fetches a dataset's rows into a tidy DataFrame (async :meth:`EIA.get_data`).
 
         Behaves exactly like the sync method — same arguments, pagination, facet
         encoding, number coercion and parsed ``date`` column — but awaits each

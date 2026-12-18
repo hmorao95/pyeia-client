@@ -1,30 +1,30 @@
-"""Turning EIA answers into DataFrames: route and column listings, rows, dates and the tidy shape (no HTTP)."""
+"""This module turns EIA answers into DataFrames: route and column listings, rows, dates and the tidy shape (no HTTP)."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import re  # Recognises facet label columns (stateDescription, ...).
-from typing import TYPE_CHECKING, Any  # Typing helpers.
+import re  # For recognising facet label columns
+from typing import TYPE_CHECKING, Any  # For type hints
 
-import pandas as pd  # The core tabular data type used throughout the module.
+import pandas as pd  # For building and reshaping the DataFrames
 from wrapkit.frames import (  # Shared tidy-shape helpers.
-    as_polars,
-    empty_tidy,
-    snake,
-    tidy_frame,
+    as_polars,  # For the polars conversion
+    empty_tidy,  # For the empty tidy frame
+    snake,  # For snake-case dimension names
+    tidy_frame,  # For the shared tidy shape
 )
 
 if TYPE_CHECKING:
     # Imported only for type checking to keep the runtime import graph small;
     # these names are used purely in annotations.
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping, Sequence  # For argument types
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
-    import polars as pl
+    import polars as pl  # For the polars return type
 
 
 def _routes_frame(meta: Mapping[str, Any]) -> pd.DataFrame:
     """
-    Build the child-route DataFrame from a route's metadata object.
+    This function builds the child-route DataFrame from a route's metadata object.
 
     Args:
         meta (Mapping[str, Any]): A decoded metadata ``response`` object.
@@ -46,7 +46,7 @@ def _routes_frame(meta: Mapping[str, Any]) -> pd.DataFrame:
 
 def _data_columns_frame(meta: Mapping[str, Any]) -> pd.DataFrame:
     """
-    Build the value-column DataFrame from a dataset's metadata object.
+    This function builds the value-column DataFrame from a dataset's metadata object.
 
     Args:
         meta (Mapping[str, Any]): A decoded metadata ``response`` object.
@@ -75,7 +75,7 @@ def _data_columns_frame(meta: Mapping[str, Any]) -> pd.DataFrame:
 
 def _parse_period_series(period: pd.Series) -> pd.Series:
     """
-    Parse EIA period labels of any frequency into period-start Timestamps.
+    This function parses EIA period labels of any frequency into period-start Timestamps.
 
     Labels vary by frequency: a bare year (``"2020"``), a month (``"2020-03"``),
     a quarter (``"2020-Q1"``), a date (``"2020-03-15"``) or an hour
@@ -129,7 +129,7 @@ def _parse_period_series(period: pd.Series) -> pd.Series:
 
 def _rows_to_frame(rows: list[dict[str, Any]], columns: list[str]) -> pd.DataFrame:
     """
-    Assemble the tidy DataFrame from accumulated rows (shared by both clients).
+    This function assembles the tidy DataFrame from accumulated rows (shared by both clients).
 
     Coerces the requested value columns to numbers (the API returns them as
     strings) and inserts a parsed ``date`` column ahead of the raw ``period``. An
@@ -174,7 +174,7 @@ _snake = snake
 
 def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str]:
     """
-    Map a raw frame's facet columns to their tidy dimension names.
+    This function maps a raw frame's facet columns to their tidy dimension names.
 
     Every column that is not the date/period, a requested value column or a unit
     column is a facet column. A facet *id* keeps its (snake_cased) name; a label
@@ -207,7 +207,7 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
 
 def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     """
-    Reshape a default :meth:`EIA.get_data` frame into the shared tidy shape.
+    This function reshapes a default :meth:`EIA.get_data` frame into the shared tidy shape.
 
     Shared by the sync and async clients. Each requested measure is melted into
     its own block of rows: the facet columns become the dimensions (ids under
@@ -256,7 +256,7 @@ def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
 
 def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
     """
-    Convert a pandas result to a polars DataFrame, importing polars lazily.
+    This function converts a pandas result to a polars DataFrame, importing polars lazily.
 
     polars is an optional extra, so it is only imported when a caller asks for
     ``as_polars=True``; without it, the ``ImportError`` names the ``polars``
@@ -275,7 +275,7 @@ def _finish(
     frame: pd.DataFrame, columns: Sequence[str], *, tidy: bool, as_polars: bool
 ) -> pd.DataFrame | pl.DataFrame:
     """
-    Apply the opt-in output options to a default-shape result.
+    This function applies the opt-in output options to a default-shape result.
 
     Shared by the sync and async ``get_data``.
 
