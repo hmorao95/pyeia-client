@@ -1,6 +1,10 @@
 # pyeia-client
+*This project is independent and not affiliated with or endorsed by the U.S. Energy Information Administration (EIA).*
+*It was built to make research data extraction from the U.S. Energy Information Administration (EIA) less burdensome and more reproducible: every request is rate-limited, logged and recorded with its provenance.*
 
 [![PyPI](https://img.shields.io/pypi/v/pyeia-client.svg)](https://pypi.org/project/pyeia-client/)
+[![Downloads](https://static.pepy.tech/badge/pyeia-client/month)](https://pepy.tech/projects/pyeia-client)
+[![GitHub release](https://img.shields.io/github/v/release/hmorao95/pyeia-client)](https://github.com/hmorao95/pyeia-client/releases)
 [![CI](https://github.com/hmorao95/pyeia-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/pyeia-client/actions/workflows/ci.yml)
 [![Docs](https://github.com/hmorao95/pyeia-client/actions/workflows/docs.yml/badge.svg)](https://hmorao95.github.io/pyeia-client/)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
