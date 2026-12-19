@@ -72,7 +72,10 @@ eia.update_csv("retail_tidy.csv", route="electricity/retail-sales", data="price"
 `update_csv` upserts on the row key (`period` plus the facet columns; in the
 tidy shape the dimensions, `variable` and `date`), compares keys as text so they
 survive the CSV round-trip, keeps stored history the fresh pull no longer
-covers, and leaves the file untouched when nothing changed.
+covers, and leaves the file untouched when nothing changed. The update is
+wrapkit's `update_frame`, so the file is sorted by the key and has the same
+bytes on every run; a file of the other shape raises
+`wrapkit.incremental.SchemaChangeError` instead of mixing rows.
 `new_observations(existing, ...)` returns the same delta in memory.
 
 ## Request limits
