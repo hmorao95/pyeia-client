@@ -419,8 +419,12 @@ rewriting the whole file each run:
   plus the facet columns): they append new observations and overwrite any values
   EIA has since revised.
 - If nothing changed, the file is left untouched and an empty frame is returned.
+- The update is wrapkit's `update_frame`: the file is sorted by the key and has
+  the same bytes on every run.
 - With `tidy=True` the file is kept in the [tidy shape](https://github.com/hmorao95/pyeia-client#tidy-output) and the
-  key is the dimensions, `variable` and `date`. Use the same setting every run.
+  key is the dimensions, `variable` and `date`. Use the same setting every run:
+  a file of the other shape raises `wrapkit.incremental.SchemaChangeError`
+  instead of mixing rows.
 - Keys are compared as text, so facet ids such as `"01"` survive the CSV
   round-trip.
 

@@ -62,7 +62,7 @@ from wrapkit.http import RateLimit  # For the API's request limit
 from wrapkit.incremental import (  # Shared new/revised-row logic.
     read_existing,  # For loading the stored extract
     select_new,  # For picking the new and revised rows
-    upsert,  # For merging the new rows into the CSV
+    update_frame,  # For updating a stored CSV in one call
 )
 from wrapkit.io import write_frame  # For the CSV/Excel/Parquet/JSON writers
 from wrapkit.log import package_logger  # For the package logger
@@ -1152,7 +1152,12 @@ class EIA(_EIABase, BaseClient):
         observations and overwriting any values EIA has since revised, while
         keeping stored history the fresh pull no longer covers. Re-running it
         keeps recently published periods correct rather than frozen at their
-        first, preliminary value. Use the same ``tidy`` setting on every run.
+        first, preliminary value. If nothing changed, or the fetch returned no
+        rows, the file is left untouched (and not created on a first run). The
+        update is wrapkit's ``update_frame``, so the file is sorted by the key
+        and has the same bytes on every run. Use the same ``tidy`` setting on
+        every run: a stored file of another shape raises
+        ``wrapkit.incremental.SchemaChangeError``.
 
         Args:
             path (str | Path): Long-format CSV to create or update in place.
@@ -1173,43 +1178,52 @@ class EIA(_EIABase, BaseClient):
             route, data=value_cols, as_polars=False, **kwargs
         )
 
-        # First run: nothing on disk yet (or a blank file), so write the whole
-        # extract and return it (every row is "new").
-        if not _has_content(path):
-            if fresh.empty:
-                # Nothing fetched: writing it would leave a CSV holding only a
-                # newline, which no later run could parse.
+        if fresh.empty:
+            # Nothing fetched: nothing to add, and on a first run writing it
+            # would leave a CSV without rows.
+            if _has_content(path):
+                _log.info("%s is already up to date", path)
+            else:
                 _log.info("No data fetched; %s not written", path)
-                return fresh
-            fresh.to_csv(path, index=False)
-            _log.info("Created %s with %d rows", path, len(fresh))
             return fresh
+        if path.exists() and not _has_content(path):
+            # A blank file (the lone newline earlier versions wrote for an
+            # empty first fetch) holds no extract; wrapkit reads a zero-byte
+            # file as a first run.
+            path.write_bytes(b"")
 
         key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
-        # Only the numeric values are parsed back; labels stay text.
-        existing = read_existing(path, fresh, compare_cols, text_cols=["period"])
-        changed = select_new(fresh, existing, key_cols, [*compare_cols, *label_cols])
-        if changed.empty:
-            # Already up to date; leave the file untouched.
-            _log.info("%s is already up to date", path)
-            return changed
-
-        # Upsert: the fresh row wins wherever a (string) key collides, so revised
-        # values overwrite stale ones while history absent from ``fresh`` is
-        # kept. The default shape sorts by its key (period first); the tidy shape
-        # by its dimensions, then date.
+        # wrapkit's update_frame reads the stored rows (parsing only the
+        # numeric values back; labels and ``period`` stay text), picks the new
+        # and revised rows, upserts them (the fresh row wins wherever a key
+        # collides, stored history absent from ``fresh`` is kept) and writes
+        # the file with the same bytes on every run. The default shape sorts
+        # by its key (period first); the tidy shape by its dimensions, then
+        # date.
         sort_cols = (
             [*(c for c in key_cols if c != "date"), "date"] if tidy else key_cols
         )
-        combined = upsert(existing, fresh, key_cols, sort_cols)
-        combined.to_csv(path, index=False)
-        _log.info(
-            "Upserted %d new/revised rows into %s (%d rows total)",
-            len(changed),
+        result = update_frame(
             path,
-            len(combined),
+            fresh,
+            key_cols,
+            sort_cols,
+            value_cols=[*compare_cols, *label_cols],
+            number_cols=compare_cols,
+            text_cols=["period"],
         )
-        return changed
+        if result.created:
+            _log.info("Created %s with %d rows", path, result.rows)
+        elif not result.written:
+            _log.info("%s is already up to date", path)
+        else:
+            _log.info(
+                "Upserted %d new/revised rows into %s (%d rows total)",
+                len(result.changes),
+                path,
+                result.rows,
+            )
+        return result.changes
 
 
 class AsyncEIA(_EIABase, AsyncBaseClient):

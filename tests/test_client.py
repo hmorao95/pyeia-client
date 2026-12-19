@@ -20,6 +20,7 @@ import pandas as pd  # For building and reading back DataFrames
 import pytest  # For fixtures, monkeypatching and raises
 import requests  # For sessions, prepared requests and errors
 from wrapkit.http import RateLimitError  # For the error a too-fast rate raises
+from wrapkit.incremental import SchemaChangeError  # For the shape-change error
 
 import eia_api  # For the package-level rate limit
 from eia_api import EIA  # For the sync client
@@ -651,6 +652,7 @@ def test_update_csv_overwrites_revision(client: EIA, tmp_path: Path) -> None:
     path = tmp_path / "prices.csv"
     stale = pd.DataFrame(
         {
+            "date": ["2020-01-01"],
             "period": ["2020-01"],
             "stateid": ["CO"],
             "sectorid": ["RES"],
@@ -809,6 +811,31 @@ def test_async_get_data_logs_summary(
     with caplog.at_level(logging.INFO, logger="eia_api"):
         asyncio.run(aeia.get_data("electricity/retail-sales", data="price"))
     assert "Fetched 3 rows from electricity/retail-sales" in caplog.text
+
+
+def test_update_csv_refuses_another_shape(client: EIA, tmp_path: Path) -> None:
+    """This function checks that switching to the tidy shape raises instead of mixing rows, leaving the file as it was."""
+    path = tmp_path / "prices.csv"
+    client.update_csv(path, route="electricity/retail-sales", data="price")
+    written = path.read_bytes()
+    with pytest.raises(SchemaChangeError, match="lack"):
+        client.update_csv(
+            path, route="electricity/retail-sales", data="price", tidy=True
+        )
+    assert path.read_bytes() == written
+
+
+def test_update_csv_empty_later_fetch_keeps_the_file(
+    client: EIA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that a later fetch without rows leaves the stored file as it was."""
+    path = tmp_path / "prices.csv"
+    client.update_csv(path, route=_ROUTE, data="price")
+    written = path.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(fakes, "_ROWS", [])  # the API returns no rows
+        assert client.update_csv(path, route=_ROUTE, data="price").empty
+    assert path.read_bytes() == written
 
 
 def test_update_csv_logs_each_outcome(
