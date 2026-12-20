@@ -235,7 +235,7 @@ class _EIABase:
         self._api_key = value
         self._redact.register(value)
 
-    def _resolve_key(self, api_key: str | None) -> str | None:  # ruff: ignore[no-self-use] - a wrapkit hook
+    def _resolve_key(self, api_key: str | None) -> str | None:  # ruff: ignore[unused-self] - a wrapkit hook
         """
         This method returns the key to use: the one given, else ``EIA_API_KEY``.
 
@@ -251,7 +251,7 @@ class _EIABase:
         """
         return api_key or os.environ.get(_ENV_KEY)
 
-    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
+    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[unused-self] - a wrapkit hook
         """
         This method accepts every answer: ``_decode_json`` reads it.
 
@@ -432,7 +432,7 @@ class EIA(_EIABase, BaseClient):
 
         Raises:
             RuntimeError: If the API returns an ``error`` field.
-        """  # ruff: ignore[docstring-extraneous-exception] - raised by _decode_json
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _decode_json
         # ``_send`` logs the request without the key, waits on the throttle
         # before every attempt, retries 429/5xx answers and transport failures
         # (honouring Retry-After) and masks the key in a transport error. The
@@ -1335,7 +1335,7 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
 
         Raises:
             RuntimeError: If the API returns an ``error`` field.
-        """  # ruff: ignore[docstring-extraneous-exception] - raised by _decode_json
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _decode_json
         resp = await self._send("GET", endpoint, params=list(params))
         return self._decode_json(resp, endpoint)
 
