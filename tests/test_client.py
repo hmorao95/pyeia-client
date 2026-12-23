@@ -37,6 +37,7 @@ from tests.fakes import (
     _async_client,  # For an async client on the synthetic API
     _fake_request,  # For the synthetic API
     _FakeResponse,  # For canned responses
+    _tidy_request,  # For serving made-up rows on a route
 )
 
 
@@ -1032,6 +1033,61 @@ def test_new_observations_tidy(tclient: EIA) -> None:
     missing = tclient.new_observations(full.iloc[1:], _MULTI, data="price", tidy=True)
     pd.testing.assert_frame_equal(missing, full.iloc[:1].reset_index(drop=True))
     assert tclient.new_observations(full, _MULTI, data="price", tidy=True).empty
+
+
+@pytest.mark.parametrize("tidy", [False, True])
+def test_new_observations_with_no_rows_fetched_is_empty(
+    client: EIA, monkeypatch: pytest.MonkeyPatch, *, tidy: bool
+) -> None:
+    """This function checks that an answer without rows gives an empty frame, not an error."""
+    stored = client.get_data(_ROUTE, data="price", tidy=tidy)
+    monkeypatch.setattr(client, "_request", lambda *_a: {"total": "0", "data": []})
+    assert client.new_observations(
+        stored, _ROUTE, data="price", start="2030", tidy=tidy
+    ).empty
+
+
+_INTERNATIONAL = "international"
+_INTERNATIONAL_ROWS: list[dict[str, Any]] = [
+    {
+        "period": "2020",
+        "productId": "26",
+        "productName": "Dry natural gas",
+        "unit": unit,
+        "unitName": name,
+        "price": value,
+    }
+    for unit, name, value in (
+        ("BCF", "billion cubic feet", "10"),
+        ("TJ", "terajoules", "11"),
+    )
+]
+
+
+def test_tidy_with_a_unit_facet(
+    client: EIA, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This function checks that an observation in two units keeps both rows in a tidy CSV, and that async and polars agree."""
+    request = _tidy_request({_INTERNATIONAL: _INTERNATIONAL_ROWS})
+    monkeypatch.setattr(client, "_request", request)
+    path = tmp_path / "international.csv"
+    kwargs: dict[str, Any] = {"data": "price", "tidy": True}
+    assert len(client.update_csv(path, _INTERNATIONAL, **kwargs)) == 2
+    assert client.update_csv(path, _INTERNATIONAL, **kwargs).empty
+    assert pd.read_csv(path)["unit_id"].tolist() == ["BCF", "TJ"]
+    want = client.get_data(_INTERNATIONAL, **kwargs)
+
+    async def answer(endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+        """This function answers an async request from the same rows."""
+        return request(endpoint, params)
+
+    eia = _async_client(monkeypatch)
+    monkeypatch.setattr(eia, "_request", answer)
+    got = asyncio.run(eia.get_data(_INTERNATIONAL, **kwargs))
+    pd.testing.assert_frame_equal(got, want)
+    pytest.importorskip("polars")
+    polars_frame = client.get_data(_INTERNATIONAL, as_polars=True, **kwargs)
+    assert polars_frame.columns == list(want.columns)
 
 
 def test_new_observations_nan_value_is_not_a_revision(tclient: EIA) -> None:

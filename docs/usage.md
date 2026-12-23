@@ -42,8 +42,10 @@ returns exactly these columns: `date` (period start, `datetime64[ns]`), the face
 ids as string dimension columns (snake_case codes, plus `<facet>_name` for a
 facet's label where the API sends one), `variable` (the measure id), `value`
 (float64; non-numeric cells become NaN) and `unit` (from the `<measure>-units`
-column, `<NA>` when absent). Each requested measure becomes its own block of
-rows, sorted by the dimensions, then `date`.
+column, or the route's one `units` or `unit` column; `<NA>` when absent). Each
+requested measure becomes its own block of rows, sorted by the dimensions, then
+`date`. On the `international` routes the unit is itself a facet: its code (`TJ`)
+is a dimension, `unit_id`, and `unit` holds its label (`terajoules`).
 
 ```python
 eia.get_data("electricity/retail-sales", data=["price", "sales"], tidy=True)

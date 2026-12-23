@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tidy=True` no longer fails with `ValueError: The column label 'unit' is not
+  unique` on routes whose rows carry one `unit` (or `Unit`) column instead of
+  a `<measure>-units` column for each measure, such as the Annual and
+  International Energy Outlooks. The tidy `unit` is now read from it. Where
+  the API also sends the unit's label (`unitName`, on the `international`
+  routes) the unit is a facet, and the same observation can come in several
+  units: the code is then kept as a dimension, `unit_id`, and `unit` holds the
+  label. Tidy frames of other routes and the default shape are unchanged.
+- `new_observations` returns an empty frame when the query has no rows, for
+  example when nothing newer than `start` is published yet. It raised a
+  `KeyError`. `update_csv` already handled this.
+
 ### Changed
 
 - `update_csv` runs on wrapkit's shared update, `update_frame`, instead of

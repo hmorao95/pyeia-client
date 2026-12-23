@@ -189,11 +189,15 @@ Pass `tidy=True` to `get_data` (or any writer, `update_csv` or the CLI's
 | `<facet>_name`, e.g. `stateid_name` | string | The facet's label, where the API sends one |
 | `variable` | string | The measure id (`price`, `sales`, ...) |
 | `value` | float64 | The number; non-numeric cells become NaN, rows kept |
-| `unit` | string | From the `<measure>-units` column; `<NA>` when absent |
+| `unit` | string | From the `<measure>-units` column, or the route's one `units` or `unit` column; `<NA>` when absent |
 
 Each requested measure becomes its own block of rows, so
 `data=["price", "sales"]` gives two rows per observation. Rows are sorted by the
 dimensions, then `date`; the raw `period` is dropped.
+
+On the `international` routes the unit is itself a facet, and one observation can
+come in several units. There the code (`TJ`) is kept as a dimension, `unit_id`,
+and `unit` holds its label (`terajoules`).
 
 ```python
 eia.get_data("electricity/retail-sales", data=["price", "sales"], tidy=True)
