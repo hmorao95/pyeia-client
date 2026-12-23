@@ -1116,6 +1116,11 @@ class EIA(_EIABase, BaseClient):
         fresh: pd.DataFrame = self.get_data(
             route, data=value_cols, as_polars=False, **kwargs
         )
+        if fresh.empty:
+            # No rows in the answer (nothing published in the range yet), so no
+            # columns to compare on either.
+            _log.info("%s: no rows fetched", route)
+            return fresh
         key_cols, compare_cols, label_cols = self._row_key(
             fresh, value_cols, tidy=bool(kwargs.get("tidy"))
         )

@@ -165,11 +165,41 @@ _UNITS_SUFFIX = "-units"
 # one straight after the facet id it describes.
 _LABEL_COLUMN = re.compile(r"(description|name)$", re.IGNORECASE)
 
+# A unit column shared by every measure of a row: ``units`` on some routes,
+# ``unit`` or ``Unit`` on others. Where ``unit`` is a facet (the ``international``
+# routes) the API adds its label (``unitName``) and one observation can come in
+# several units.
+_LONE_UNIT = re.compile(r"units?", re.IGNORECASE)
+_UNIT_LABEL = re.compile(r"units?[-_]?(name|description)", re.IGNORECASE)
+_UNIT_DIMENSION = "unit_id"
+
 # The fixed leading and trailing columns of the tidy shape.
 _TIDY_VALUE_COLUMNS = ("value", "unit")
 
 
 _snake = snake
+
+
+def _unit_columns(
+    frame: pd.DataFrame, columns: Sequence[str]
+) -> tuple[str | None, str | None]:
+    """
+    This function finds the unit column shared by all measures, and its label column.
+
+    Args:
+        frame (pd.DataFrame): The default-shape frame from :meth:`EIA.get_data`.
+        columns (Sequence[str]): The requested value-column ids.
+
+    Returns:
+        tuple[str | None, str | None]: The ``unit``/``units`` column and the
+        column with its label (``unitName``); ``None`` for one the frame lacks.
+        The label is only looked for beside a unit column.
+    """
+    names = [c for c in map(str, frame.columns) if c not in columns]
+    unit = next((c for c in names if _LONE_UNIT.fullmatch(c)), None)
+    if unit is None:
+        return None, None
+    return unit, next((c for c in names if _UNIT_LABEL.fullmatch(c)), None)
 
 
 def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str]:
@@ -181,7 +211,9 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
     column (one ending in ``Description``/``Name``) that directly follows an id
     becomes ``<id>_name``, so ``stateid, stateDescription`` maps to
     ``stateid, stateid_name``. A label with no id in front of it is kept as a
-    dimension in its own right.
+    dimension in its own right. A shared unit column is a dimension
+    (``unit_id``) only where it has a label, since it is then a facet and the
+    same observation can appear in several units.
 
     Args:
         frame (pd.DataFrame): The default-shape frame from :meth:`EIA.get_data`.
@@ -190,11 +222,17 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
     Returns:
         dict[str, str]: Raw column name -> tidy dimension name, in column order.
     """
-    skip = {"date", "period", "units", *columns}
+    unit, unit_label = _unit_columns(frame, columns)
+    skip = {"date", "period", unit_label, *columns}
     mapping: dict[str, str] = {}
     last_id: str | None = None
     for col in map(str, frame.columns):
         if col in skip or col.endswith(_UNITS_SUFFIX):
+            continue
+        if col == unit:
+            if unit_label is not None:
+                mapping[col] = _UNIT_DIMENSION
+            last_id = None
             continue
         if _LABEL_COLUMN.search(col) and last_id is not None:
             # The label of the facet id just before it; only one label per id.
@@ -213,8 +251,8 @@ def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     its own block of rows: the facet columns become the dimensions (ids under
     their snake_case names, labels as ``<id>_name``), the measure id goes into a
     ``variable`` column, its number into ``value`` and its unit from the paired
-    ``<measure>-units`` column (or a lone ``units`` column) into ``unit``. The
-    raw ``period`` label is dropped; ``date`` is its parsed period start.
+    ``<measure>-units`` column (or the route's one ``units`` or ``unit`` column,
+    by its label where it has one) into ``unit``. The raw ``period`` label is dropped; ``date`` is its parsed period start.
 
     Args:
         frame (pd.DataFrame): The default-shape frame from :meth:`EIA.get_data`.
@@ -231,6 +269,7 @@ def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     if frame.empty or not measures:
         # Nothing to melt: return the empty tidy shape with its dtypes.
         return empty_tidy(dim_cols)
+    lone_unit, unit_label = _unit_columns(frame, columns)
     dates = (
         frame["date"]
         if "date" in frame.columns
@@ -243,11 +282,9 @@ def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
         part["variable"] = measure
         part["value"] = pd.to_numeric(frame[measure], errors="coerce")
         # Prefer the measure's own "<measure>-units" column; some routes carry
-        # a single "units" column instead; otherwise the unit is unknown.
-        unit_col = next(
-            (c for c in (f"{measure}{_UNITS_SUFFIX}", "units") if c in frame.columns),
-            None,
-        )
+        # a single unit column instead; otherwise the unit is unknown.
+        own_unit = f"{measure}{_UNITS_SUFFIX}"
+        unit_col = own_unit if own_unit in frame.columns else unit_label or lone_unit
         part["unit"] = frame[unit_col] if unit_col else None
         pieces.append(part)
     # Shared column order, dtypes (blank units become <NA>) and sort.
