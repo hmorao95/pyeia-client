@@ -159,7 +159,10 @@ def test_every_command_with_facets_keeps_codes_as_text() -> None:
     ]
     for name in commands:
         named = fire.decorators.GetParseFns(getattr(cli_module._Cli, name))["named"]
-        assert named == {"facets": cli_module._facets_literal}
+        assert named == {
+            "facets": cli_module._facets_literal,
+            "data": cli_module._column_names,
+        }
     assert not fire.decorators.GetParseFns(cli_module._Cli.facet_values)["named"]
 
 
@@ -648,3 +651,51 @@ def test_utf8_pipes(monkeypatch: pytest.MonkeyPatch) -> None:
     cli_module._utf8_pipes()
     assert piped.encoding == "utf-8"
     assert console.encoding == "cp1252"
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("price", "price"),
+        ("gross-generation", "gross-generation"),
+        ("price,sales", ["price", "sales"]),
+        # Fire takes the hyphen for a minus sign and gave up on the list.
+        ("generation,gross-generation", ["generation", "gross-generation"]),
+        ("generation, gross-generation", ["generation", "gross-generation"]),
+        ("[generation,gross-generation]", ["generation", "gross-generation"]),
+        ('["generation", "gross-generation"]', ["generation", "gross-generation"]),
+        ("['generation','gross-generation']", ["generation", "gross-generation"]),
+        ("None", None),
+    ],
+)
+@pytest.mark.parametrize("form", ["two words", "one word", "positional"])
+def test_cli_reads_the_names_of_several_columns(
+    monkeypatch: pytest.MonkeyPatch, given: str, expected: object, form: str
+) -> None:
+    """This function checks every documented way to name value columns on the command line."""
+    calls: list[object] = []
+
+    class _Names(_Recorder):
+        """This class records the value columns instead of the facets."""
+
+        def get_data(self, _route: str, **kwargs: object) -> pd.DataFrame:
+            """This method records the value columns."""
+            self.calls.append(kwargs["data"])
+            return pd.DataFrame()
+
+    monkeypatch.setattr(cli_module, "EIA", lambda: _Names(calls))
+    words = {
+        "two words": ["--data", given],
+        "one word": [f"--data={given}"],
+        "positional": [given],
+    }[form]
+    monkeypatch.setattr(sys, "argv", ["pyeia-client", "get-data", "a/route", *words])
+    cli_module.main()
+    assert calls == [expected]
+
+
+def test_cli_does_not_offer_the_old_excel_format(cli: cli_module._Cli) -> None:
+    """This function checks that the help text names .xlsx alone, as .xls is refused."""
+    assert "``.xlsx`` Excel" in str(cli_module._Cli.get_data.__doc__)
+    with pytest.raises(ValueError, match=r"use a \.xlsx file name"):
+        cli.get_data("electricity/retail-sales", data="price", out="price.xls")
