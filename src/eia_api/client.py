@@ -50,6 +50,7 @@ Example:
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import json  # For recognising an answer that is no JSON
 import os  # For the EIA_API_KEY environment variable
 from pathlib import Path  # For the output file paths
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload  # For type hints
@@ -270,6 +271,11 @@ class _EIABase:
         """
         This method returns an answer's ``response`` object, or raises for an error.
 
+        An error page (HTML instead of JSON) is reported by its HTTP status.
+        Errors are raised outside the ``except`` blocks, so that the original
+        one, which quotes the URL or the page and so perhaps the key, is not
+        chained to them.
+
         Args:
             resp (requests.Response | httpx.Response): The answer.
             label (str): The endpoint.
@@ -280,8 +286,12 @@ class _EIABase:
         Raises:
             RuntimeError: If the API returns an ``error`` field.
         """
-        del label
-        payload = resp.json()
+        error: Exception | None = None
+        payload: Any = None
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            error = self._not_json(exc, resp, label)
         # EIA signals a bad key, unknown route, etc. with a top-level "error"
         # (often alongside a 200/403), so surface that before raise_for_status.
         if isinstance(payload, dict) and payload.get("error"):
@@ -292,9 +302,36 @@ class _EIABase:
         except (requests.RequestException, httpx.HTTPError) as exc:
             # The message quotes the URL, key included; mask it.
             error = _redacted(exc, self._redact)
-            raise error from None
+        if error is not None:
+            raise error
         response: dict[str, Any] = payload["response"]
         return response
+
+    def _not_json(
+        self, exc: ValueError, resp: requests.Response | httpx.Response, label: str
+    ) -> Exception:
+        """
+        This method says which answer was no JSON, in an error of the same type.
+
+        Args:
+            exc (ValueError): What the JSON parser raised.
+            resp (requests.Response | httpx.Response): The answer.
+            label (str): The endpoint.
+
+        Returns:
+            Exception: A JSON error that names the status and the content type,
+            without the key.
+        """
+        kind = resp.headers.get("Content-Type") or "an unknown content type"
+        msg = self._redact.redact(
+            f"EIA answered {label or 'the top level'} with HTTP {resp.status_code} "
+            f"and {kind} instead of JSON"
+        )
+        # The page is left out: it may quote the key. Bytes that are no text at
+        # all raise another ValueError.
+        known = (json.JSONDecodeError, requests.exceptions.JSONDecodeError)
+        error = type(exc) if isinstance(exc, known) else json.JSONDecodeError
+        return error(msg, "", 0)
 
 
 class EIA(_EIABase, BaseClient):

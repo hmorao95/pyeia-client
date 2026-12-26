@@ -1567,3 +1567,87 @@ def test_async_concurrent_requests_queue(
 
     asyncio.run(_run())
     assert clock.sleeps == [pytest.approx(0.5), pytest.approx(0.5)]
+
+
+# --------------------------------------------------------------------------- #
+# Error pages
+# --------------------------------------------------------------------------- #
+_CLIENTS = pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
+
+
+_CANARY = "made/up+canary=key 77"
+_CANARY_QUOTED = "made%2Fup%2Bcanary%3Dkey+77"
+
+
+def _failing_request(cls: type[Any], status: int, content: bytes) -> BaseException:
+    """This function returns what either client raises for an answer with ``content``."""
+    if cls is EIA:
+
+        class _Session(requests.Session):
+            """This class answers every request with the same page."""
+
+            def send(  # ruff: ignore[unused-self] - overrides requests' method
+                self, request: requests.PreparedRequest, **_k: Any
+            ) -> requests.Response:
+                """This method returns the page."""
+                answer = requests.Response()
+                answer.status_code = status
+                answer.reason = "Made-up reason"
+                answer.url = str(request.url)
+                answer.request = request
+                answer.headers["Content-Type"] = "text/html"
+                answer._content = content
+                return answer
+
+        eia = EIA(api_key=_CANARY, session=_Session())
+        with pytest.raises((ValueError, requests.RequestException)) as info:
+            eia.metadata("electricity")
+        return info.value
+
+    async def _run() -> None:
+        """This function makes one request."""
+        page = httpx.MockTransport(
+            lambda _: httpx.Response(
+                status, content=content, headers={"Content-Type": "text/html"}
+            )
+        )
+        async with httpx.AsyncClient(transport=page) as http:
+            eia = client_module.AsyncEIA(api_key=_CANARY, client=http)
+            await eia.metadata("electricity")
+
+    with pytest.raises((ValueError, httpx.HTTPError)) as info_later:
+        asyncio.run(_run())
+    return info_later.value
+
+
+@_CLIENTS
+@pytest.mark.parametrize("status", [200, 403])
+def test_an_error_page_is_reported_by_its_status(
+    cls: type[Any], status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """This function checks that an HTML answer names its HTTP status and never the key."""
+    page = (
+        f"<html>Access denied: /v2/electricity?api_key={_CANARY_QUOTED} "
+        f"(key {_CANARY}) or ?api_key={_CANARY_QUOTED[:12]}</html>"
+    )
+    with caplog.at_level(logging.DEBUG, logger="eia_api"):
+        error: BaseException | None = _failing_request(cls, status, page.encode())
+    assert str(status) in str(error)
+    if status == 200:
+        assert isinstance(error, ValueError)
+        assert "text/html instead of JSON" in str(error)
+    else:
+        assert isinstance(error, (requests.HTTPError, httpx.HTTPError))
+    texts = [caplog.text]
+    while error is not None:
+        texts += [str(error), repr(error), str(vars(error).get("doc", ""))]
+        error = error.__cause__ or error.__context__
+    for part in (_CANARY, _CANARY_QUOTED, "up+canary", "up%2Bcanary", "made%2Fup"):
+        assert not any(part in text for text in texts), part
+
+
+def test_an_answer_that_is_no_text_is_reported_by_its_status() -> None:
+    """This function checks bytes that httpx cannot decode, which raise no JSON error."""
+    error = _failing_request(client_module.AsyncEIA, 200, b"<\xff\xfe>")
+    assert "HTTP 200" in str(error)
+    assert isinstance(error, ValueError)
