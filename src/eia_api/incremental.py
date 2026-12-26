@@ -1,4 +1,4 @@
-"""This module handles incremental updates: which rows are the same observation, and replacing a file (no HTTP)."""
+"""This module handles incremental updates: which rows are the same observation, which frequency a file holds, and replacing a file (no HTTP)."""
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
@@ -16,11 +16,12 @@ from eia_api.frames import (
     _LONE_UNIT,  # For a unit column shared by all measures
     _UNIT_DIMENSION,  # For the tidy name of the unit facet
     _UNIT_LABEL,  # For the label of a unit
+    _parse_period_series,  # For parsing period labels
     _snake,  # For the tidy names of facets
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Generator  # For argument types
+    from collections.abc import Collection, Generator, Sequence  # For argument types
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
     from pathlib import Path  # For the file path type
@@ -162,6 +163,161 @@ def _without_unit_code(fresh: pd.DataFrame, stored: pd.DataFrame) -> pd.DataFram
     rest = fresh.drop(columns=_UNIT_DIMENSION)
     keys = [c for c in rest.columns if c not in {"value", "unit"}]
     return fresh if rest.duplicated(keys).any() else rest
+
+
+# --------------------------------------------------------------------------- #
+# Which frequency the stored rows have
+# --------------------------------------------------------------------------- #
+# The least number of hours between two periods of each frequency.
+_HOURS = {
+    "hourly": 1,
+    "daily": 24,
+    "weekly": 7 * 24,
+    "monthly": 28 * 24,
+    "quarterly": 90 * 24,
+    "annual": 365 * 24,
+}
+
+# How many distances between stored dates, and which share of them, must agree
+# before a file counts as one of a coarser frequency. A series with gaps, such
+# as a company's imports, has periods far apart at any frequency.
+_REGULAR_GAPS = 3
+_REGULAR_SHARE = 0.9
+
+# The months in which such periods begin. Months with figures at the end of each
+# quarter only are not quarters.
+_FIRST_MONTHS = {"quarterly": [1, 4, 7, 10], "annual": [1]}
+
+
+def _frequency_of(hours: float) -> str:
+    """
+    This function names the coarsest frequency whose periods can be this close together.
+
+    Args:
+        hours (float): The distance between two dates.
+
+    Returns:
+        str: The frequency, such as ``"daily"`` for 72 hours.
+    """
+    return max(
+        (name for name, least in _HOURS.items() if least <= hours),
+        key=_HOURS.__getitem__,
+        default="hourly",
+    )
+
+
+def _gaps(rows: pd.DataFrame) -> pd.Series:
+    """
+    This function returns the hours between the successive dates of each series.
+
+    Args:
+        rows (pd.DataFrame): The columns ``series`` and ``date``.
+
+    Returns:
+        pd.Series: The distances; empty where no series has two dates.
+    """
+    rows = rows.dropna().drop_duplicates().sort_values(["series", "date"])
+    between = rows["date"].diff()[rows["series"].eq(rows["series"].shift())]
+    hours: pd.Series = between.dt.total_seconds() / 3600
+    return hours
+
+
+def _dated_series(
+    stored: pd.DataFrame, fresh: pd.DataFrame, identity: Sequence[str], when: str
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    This function returns the series and the date of the stored and of the fetched rows.
+
+    Args:
+        stored (pd.DataFrame): The stored rows.
+        fresh (pd.DataFrame): The fetched rows.
+        identity (Sequence[str]): The columns that identify an observation.
+        when (str): The one with the date: ``"period"``, or ``"date"`` in the
+            tidy shape.
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame]: The columns ``series`` and ``date``
+        of the stored rows whose series is also fetched, and of the fetched ones.
+    """
+    if when == "period":
+        # Periods of another form (2024 beside 2024-01) replace nothing.
+        form = fresh[when].astype(str).str.replace(r"\d", "0", regex=True)
+        held = stored[when].astype(str).str.replace(r"\d", "0", regex=True)
+        stored = stored[held.isin(form.unique())]
+    keys = [c for c in identity if c != when]
+    parts = []
+    for frame in (stored, fresh):
+        dates = (
+            _parse_period_series(frame[when])
+            if when == "period"
+            else pd.to_datetime(frame[when], errors="coerce", format="ISO8601")
+        )
+        # A series is told by all of its key columns.
+        series = pd.Series("", index=frame.index)
+        for text in key_strings(frame, keys).to_dict("series").values():
+            series = series + "\x1f" + text
+        parts.append(pd.DataFrame({"series": series, "date": dates}))
+    old_rows, new_rows = parts
+    # Other series in the same file may have another frequency.
+    return old_rows[old_rows["series"].isin(new_rows["series"].unique())], new_rows
+
+
+def _check_frequency(
+    stored: pd.DataFrame,
+    fresh: pd.DataFrame,
+    identity: Sequence[str],
+    asked: str | None,
+    holder: str,
+) -> None:
+    """
+    This function refuses rows of another frequency than the stored ones.
+
+    A week carries the date of its last day, and the tidy shape dates every
+    period by its first day, so the rows of one frequency would replace some of
+    another. The frequency is not stored; it is told by the distance between
+    the dates of one series. Stored rows closer together than the asked
+    frequency allows are of a finer one. Stored rows at the regular distance of
+    a coarser one are refused if the fresh rows are closer together. One stored
+    date per series tells nothing, and is let through.
+
+    Args:
+        stored (pd.DataFrame): The stored rows.
+        fresh (pd.DataFrame): The fetched rows.
+        identity (Sequence[str]): The columns that identify an observation.
+        asked (str | None): The frequency asked for, or the route's default.
+        holder (str): What holds the stored rows, for the message.
+
+    Raises:
+        ValueError: If the stored rows are of another frequency.
+    """
+    when = "period" if "period" in identity else "date"
+    if stored.empty or not {*identity, when}.issubset(stored.columns):
+        return
+    held_rows, new_rows = _dated_series(stored, fresh, identity, when)
+    held, got = _gaps(held_rows), _gaps(new_rows)
+    if held.empty:
+        return
+    has = _frequency_of(held.median())
+    # The frequency of the answer, by the query and by its own dates.
+    gets = [asked] if asked in _HOURS else []
+    if not got.empty:
+        gets.append(_frequency_of(got.median()))
+    finer = bool(gets) and held.median() < min(_HOURS[name] for name in gets)
+    coarser = (
+        not got.empty
+        and got.median() < _HOURS[has]
+        and len(held) >= _REGULAR_GAPS
+        and held.map(_frequency_of).eq(has).mean() >= _REGULAR_SHARE
+        and held_rows["date"].dt.month.isin(_FIRST_MONTHS.get(has, range(13))).all()
+    )
+    if finer or coarser:
+        other = gets[0] if finer else gets[-1]
+        msg = (
+            f"{holder} holds {has} figures and this query gives {other} ones, which "
+            f"would take the place of some of them. Pass frequency={has!r} to go on "
+            f"with it, or keep the {other} figures in a file of their own."
+        )
+        raise ValueError(msg)
 
 
 # --------------------------------------------------------------------------- #

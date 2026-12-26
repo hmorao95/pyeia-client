@@ -232,13 +232,143 @@ def test_new_observations_without_revisions_ignores_a_changed_flag(
 
 
 # --------------------------------------------------------------------------- #
-# Replacing a file
+# Which frequency the stored rows have
 # --------------------------------------------------------------------------- #
+_DAYS = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
+_FRIDAYS = ["2024-01-05", "2024-01-12", "2024-01-19", "2024-01-26"]
+
+
 def _spots(periods: list[str], start: int = 70) -> list[dict[str, Any]]:
     """This function returns a spot-price row for each period, with rising values."""
     return [_spot(p, str(start + i)) for i, p in enumerate(periods)]
 
 
+@pytest.mark.parametrize("tidy", [False, True])
+@pytest.mark.parametrize("default", ["weekly", None])
+def test_update_without_the_frequency_of_the_file_is_refused(
+    serve: Callable[[_Dataset], EIA],
+    tmp_path: Path,
+    default: str | None,
+    tidy: bool,
+) -> None:
+    """This function checks that weekly means do not replace the Friday prices of a daily file."""
+    dataset = _Dataset(_SPOT_FACETS, default_frequency=default)
+    dataset.by_frequency["daily"] = _spots(_DAYS)
+    dataset.rows = _spots(_FRIDAYS, 50)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    eia.update_csv(path, _ROUTE, frequency="daily", tidy=tidy)
+    first = path.read_bytes()
+    with pytest.raises(ValueError, match="frequency='daily'") as caught:
+        eia.update_csv(path, _ROUTE, tidy=tidy)
+    assert str(path) in str(caught.value)
+    assert "weekly" in str(caught.value)
+    assert path.read_bytes() == first
+    with pytest.raises(ValueError, match="frequency='daily'"):
+        eia.new_observations(path, _ROUTE, tidy=tidy)
+    # The way out goes on.
+    assert eia.update_csv(path, _ROUTE, frequency="daily", tidy=tidy).empty
+
+
+def test_update_of_a_weekly_file_with_daily_rows_is_refused(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path
+) -> None:
+    """This function checks the opposite order: daily prices do not go into a weekly file."""
+    dataset = _Dataset(_SPOT_FACETS, default_frequency="weekly")
+    dataset.by_frequency["daily"] = _spots(_DAYS)
+    dataset.rows = _spots(_FRIDAYS, 50)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    eia.update_csv(path, _ROUTE)
+    with pytest.raises(ValueError, match="frequency='weekly'"):
+        eia.update_csv(path, _ROUTE, frequency="daily")
+    assert eia.update_csv(path, _ROUTE, frequency="weekly").empty
+
+
+@pytest.mark.parametrize(
+    ("stored", "fetched"),
+    [
+        ([f"2023-{m:02}" for m in range(1, 13)], ["2022", "2023"]),
+        ([f"2023-{m:02}" for m in range(1, 13)], ["2023-Q1", "2023-Q2", "2023-Q3"]),
+        (["2020", "2021", "2022", "2023"], ["2023-01", "2023-02", "2023-03"]),
+    ],
+)
+def test_tidy_update_with_another_frequency_is_refused(
+    serve: Callable[[_Dataset], EIA],
+    tmp_path: Path,
+    stored: list[str],
+    fetched: list[str],
+) -> None:
+    """This function checks the tidy shape, where a year and its January have the same date."""
+    dataset = _Dataset(_SPOT_FACETS)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    dataset.rows = _spots(stored)
+    eia.update_csv(path, _ROUTE, tidy=True)
+    first = path.read_bytes()
+    dataset.rows = _spots(fetched, 10)
+    with pytest.raises(ValueError, match="in a file of their own"):
+        eia.update_csv(path, _ROUTE, tidy=True)
+    assert path.read_bytes() == first
+
+
+def test_default_shape_keeps_frequencies_with_different_labels_apart(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path
+) -> None:
+    """This function checks that months and years, whose labels differ, still share a file."""
+    dataset = _Dataset(_SPOT_FACETS)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    dataset.rows = _spots(["2023-01", "2023-02", "2023-03"])
+    eia.update_csv(path, _ROUTE)
+    dataset.rows = _spots(["2023"], 10)
+    eia.update_csv(path, _ROUTE)
+    assert _stored(path)["period"].tolist() == ["2023", "2023-01", "2023-02", "2023-03"]
+
+
+@pytest.mark.parametrize("tidy", [False, True])
+@pytest.mark.parametrize(
+    ("stored", "fetched", "default"),
+    [
+        # One new period, as in most scheduled runs.
+        (_FRIDAYS[:3], _FRIDAYS[3:], "weekly"),
+        # Daily data over a holiday, and a run after a long break.
+        (_DAYS, ["2024-01-09", "2024-01-16"], "daily"),
+        (_DAYS[:1], ["2024-06-03", "2024-06-04"], None),
+        # A series with gaps: a company that imports in some months only.
+        (["2023-01", "2023-04", "2023-12"], ["2023-11", "2023-12"], "monthly"),
+        # Months with figures at the end of each quarter only.
+        (
+            ["2023-03", "2023-06", "2023-09", "2023-12"],
+            ["2024-01", "2024-02"],
+            "monthly",
+        ),
+        # The metadata name a default that is no frequency.
+        (["2023-01", "2023-02", "2023-03"], ["2023-03", "2023-04"], "frequency"),
+        # February, and years of 365 and 366 days.
+        (["2023-02", "2023-03", "2023-04"], ["2023-04", "2023-05"], "monthly"),
+        (["2020", "2021", "2022"], ["2022", "2023"], "annual"),
+        (["2023-Q1", "2023-Q2"], ["2023-Q3"], "quarterly"),
+        (["2024-01-02T01", "2024-01-02T02"], ["2024-01-02T05"], "hourly"),
+    ],
+)
+def test_ordinary_updates_go_on_without_a_frequency(
+    serve: Callable[[_Dataset], EIA],
+    tmp_path: Path,
+    stored: list[str],
+    fetched: list[str],
+    default: str | None,
+    tidy: bool,
+) -> None:
+    """This function checks that a file always updated without a frequency is not refused."""
+    dataset = _Dataset(_SPOT_FACETS, default_frequency=default)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    dataset.rows = _spots(stored)
+    eia.update_csv(path, _ROUTE, tidy=tidy)
+    dataset.rows = _spots(fetched, 10)
+    eia.update_csv(path, _ROUTE, tidy=tidy)
+    assert len(_stored(path)) == len({*stored, *fetched})
+
+
+# --------------------------------------------------------------------------- #
+# Replacing a file
+# --------------------------------------------------------------------------- #
 @pytest.fixture
 def respelled(
     serve: Callable[[_Dataset], EIA], tmp_path: Path

@@ -79,6 +79,7 @@ from eia_api.frames import (
     _rows_to_frame,  # For turning rows into a DataFrame
 )
 from eia_api.incremental import (
+    _check_frequency,  # For refusing rows of another frequency
     _has_content,  # For spotting an empty stored CSV
     _identity,  # For the columns that identify an observation
     _replacing,  # For replacing a stored CSV whole
@@ -1177,7 +1178,8 @@ class EIA(_EIABase, BaseClient):
         to a long CSV), this fetches the latest data and returns only the rows not
         already held: newer periods for tracked facet combinations and every row
         of combinations never extracted. With ``include_revisions`` (the default)
-        it also returns values EIA has since revised.
+        it also returns values EIA has since revised. Rows of another frequency
+        than the stored ones are refused, as in :meth:`update_csv`.
 
         This is the file-free building block behind :meth:`update_csv`; reach for
         it when the delta should be returned in memory to append to a custom store
@@ -1217,6 +1219,9 @@ class EIA(_EIABase, BaseClient):
         key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
         facet_ids = _facet_ids(self.metadata(route))
         identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
+        self._refuse_other_frequency(
+            stored, fresh, identity, route, kwargs, "The stored data"
+        )
         # Without revisions, a stored observation counts as held whatever its
         # flag or unit.
         new = select_new(
@@ -1230,6 +1235,32 @@ class EIA(_EIABase, BaseClient):
             "%s: %d new/revised rows versus the existing extract", route, len(new)
         )
         return new
+
+    def _refuse_other_frequency(
+        self,
+        stored: pd.DataFrame,
+        fresh: pd.DataFrame,
+        identity: list[str],
+        route: str,
+        kwargs: Mapping[str, Any],
+        holder: str,
+    ) -> None:
+        """
+        This method refuses fetched rows of another frequency than the stored ones.
+
+        See :func:`eia_api.incremental._check_frequency`. A query without a
+        ``frequency`` gets the default that the route's metadata name.
+
+        Args:
+            stored (pd.DataFrame): The stored rows.
+            fresh (pd.DataFrame): The fetched rows.
+            identity (list[str]): The columns that identify an observation.
+            route (str): Dataset route path.
+            kwargs (Mapping[str, Any]): The arguments for :meth:`get_data`.
+            holder (str): What holds the stored rows, for the message.
+        """
+        asked = kwargs.get("frequency") or self.metadata(route).get("defaultFrequency")
+        _check_frequency(stored, fresh, identity, asked, holder)
 
     def update_csv(
         self,
@@ -1260,6 +1291,11 @@ class EIA(_EIABase, BaseClient):
         them changes, the fetched row takes the place of the stored one. A file
         that holds both, written by version 0.8.0 or earlier, loses the older
         row when an update covers the period.
+
+        Use the same ``frequency`` on every run too. Leaving it out means the
+        dataset's default, not the file's: weekly means would replace the
+        Friday prices of a daily file. Such an update raises ``ValueError`` and
+        leaves the file alone.
 
         Args:
             path (str | Path): Long-format CSV to create or update in place.
@@ -1310,6 +1346,7 @@ class EIA(_EIABase, BaseClient):
             )
         facet_ids = _facet_ids(self.metadata(route))
         identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
+        self._refuse_other_frequency(stored, fresh, identity, route, kwargs, str(path))
         # wrapkit's update_frame reads the stored rows (parsing only the
         # numeric values back; text, labels and ``period`` stay text), picks the
         # new and revised rows, upserts them (the fresh row wins wherever a key
