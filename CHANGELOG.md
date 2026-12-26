@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Security
+
+- Require wrapkit 0.11.6 (`wrapkit>=0.11.6,<0.12`). EIA can repeat the API key
+  in its answers, and wrapkit 0.11.0 to 0.11.2 stored it with them in a recorded
+  snapshot (`WRAPKIT_SNAPSHOT=record`). Up to 0.11.5, a key with characters that
+  a URL encodes was also shown in that encoded form in log records and in the
+  message of an API error; keys of letters and digits only, such as EIA's, were
+  masked there. Search older snapshots for your key before you share them, or
+  record them again; ask EIA for a new key if you have shared one that holds it.
+
 ## [0.8.0] - 2026-12-24
 
 ### Fixed

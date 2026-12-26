@@ -1662,7 +1662,14 @@ def test_a_snapshot_is_replayed_without_a_key(
     monkeypatch.delenv("EIA_API_KEY", raising=False)
     monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path))
     monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
-    body = {"response": {"id": "electricity", "routes": []}}
+    body = {
+        "response": {"id": "electricity", "routes": []},
+        # EIA repeats the query in its answer, with the key.
+        "request": {
+            "params": {"api_key": _CANARY},
+            "url": f"/v2/electricity?api_key={_CANARY_QUOTED}",
+        },
+    }
 
     def _ask(key: str | None) -> dict[str, Any]:
         """This function asks for the metadata, answered by the made-up body if at all."""
