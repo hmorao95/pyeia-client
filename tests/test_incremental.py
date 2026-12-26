@@ -367,6 +367,59 @@ def test_ordinary_updates_go_on_without_a_frequency(
 
 
 # --------------------------------------------------------------------------- #
+# Comparison with stored rows
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("include_revisions", [True, False])
+def test_new_observations_returns_rows_of_an_added_column(
+    serve: Callable[[_Dataset], EIA], include_revisions: bool
+) -> None:
+    """This function checks that figures of a column that the stored data lack are new."""
+    dataset = _Dataset(["stateid"], ("price", "sales"))
+    row = {"stateid": "CO", "price-units": "$", "sales-units": "MWh"}
+    dataset.rows = [
+        {"period": "2023", **row, "price": "10", "sales": "5"},
+        {"period": "2024", **row, "price": "11", "sales": None},
+    ]
+    eia = serve(dataset)
+    stored = eia.get_data(_ROUTE, ["price", "sales"])[["period", "stateid", "price"]]
+    new = eia.new_observations(
+        stored, _ROUTE, ["price", "sales"], include_revisions=include_revisions
+    )
+    # 2024 has no sales yet, so there is nothing to add to it.
+    assert new["period"].tolist() == ["2023"]
+    assert new["sales"].tolist() == [5]
+    assert list(new.columns) == list(eia.get_data(_ROUTE, ["price", "sales"]).columns)
+
+
+def test_new_observations_accepts_stored_keys_alone(
+    serve: Callable[[_Dataset], EIA],
+) -> None:
+    """This function checks that a list of stored keys, without any figures, still works."""
+    dataset = _Dataset(_SPOT_FACETS)
+    dataset.rows = _spots(["2023", "2024"])
+    eia = serve(dataset)
+    keys = eia.get_data(_ROUTE)[["period", "duoarea", "series", "units"]].head(1)
+    assert eia.new_observations(keys, _ROUTE)["period"].tolist() == ["2024"]
+
+
+@pytest.mark.parametrize("options", [{}, {"keep_default_na": False, "na_values": [""]}])
+def test_new_observations_reads_the_label_na_from_a_plain_frame(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path, options: dict[str, Any]
+) -> None:
+    """This function checks that the area name ``NA``, missing after ``read_csv``, is no revision."""
+    dataset = _Dataset(_SPOT_FACETS)
+    dataset.rows = _spots(["2024-01-02", "2024-01-03"])
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    eia.update_csv(path, _ROUTE)
+    assert eia.new_observations(path, _ROUTE).empty
+    stored = pd.read_csv(path, **options)
+    assert eia.new_observations(stored, _ROUTE).empty
+    dataset.rows = _spots(["2024-01-02", "2024-01-03"], 71)
+    new = eia.new_observations(stored, _ROUTE)
+    assert new["area-name"].tolist() == ["NA", "NA"]
+
+
+# --------------------------------------------------------------------------- #
 # Replacing a file
 # --------------------------------------------------------------------------- #
 @pytest.fixture

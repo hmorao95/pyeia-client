@@ -1176,8 +1176,9 @@ class EIA(_EIABase, BaseClient):
 
         Given what has already been pulled (an in-memory long DataFrame or a path
         to a long CSV), this fetches the latest data and returns only the rows not
-        already held: newer periods for tracked facet combinations and every row
-        of combinations never extracted. With ``include_revisions`` (the default)
+        already held: newer periods for tracked facet combinations, every row of
+        combinations never extracted, and the rows with a figure in a value column
+        that the stored data do not have. With ``include_revisions`` (the default)
         it also returns values EIA has since revised. Rows of another frequency
         than the stored ones are refused, as in :meth:`update_csv`.
 
@@ -1188,7 +1189,9 @@ class EIA(_EIABase, BaseClient):
 
         Args:
             existing (pd.DataFrame | str | Path): The prior extract, as a long
-                DataFrame or a path to a long CSV.
+                DataFrame or a path to a long CSV. The path is the safer choice:
+                a plain ``pd.read_csv`` turns codes such as ``01`` into numbers
+                and the text ``NA`` into a missing value.
             route (str): Dataset route path.
             data (str | Iterable[str] | None): Value column(s) to fetch (see
                 :meth:`get_data`).
@@ -1222,15 +1225,27 @@ class EIA(_EIABase, BaseClient):
         self._refuse_other_frequency(
             stored, fresh, identity, route, kwargs, "The stored data"
         )
+        # A measure that was added to the query is missing from every stored
+        # row. (Stored keys alone hold no measure at all: only new keys count.)
+        added: list[str] = []
+        if not set(stored.columns) <= {"date", *key_cols, *label_cols}:
+            added = [c for c in compare_cols if c not in stored.columns]
+        prior = stored.assign(**dict.fromkeys(added, float("nan")))
+        probe = fresh.assign(_row=range(len(fresh)))
+        for col in (*key_cols, *label_cols):
+            # pandas reads the text "NA", EIA's name for some areas, as missing.
+            probe[col] = probe[col].mask(probe[col] == "NA")
+            if col in prior.columns:
+                prior[col] = prior[col].mask(prior[col] == "NA")
         # Without revisions, a stored observation counts as held whatever its
-        # flag or unit.
-        new = select_new(
-            fresh,
-            stored,
+        # flag or unit, and only a figure in an added measure is new.
+        picked = select_new(
+            probe,
+            prior,
             key_cols if include_revisions else identity,
-            [*compare_cols, *label_cols],
-            include_revisions=include_revisions,
+            [*compare_cols, *label_cols] if include_revisions else added,
         )
+        new = fresh.iloc[picked["_row"].tolist()].reset_index(drop=True)
         _log.info(
             "%s: %d new/revised rows versus the existing extract", route, len(new)
         )
