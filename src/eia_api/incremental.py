@@ -136,12 +136,24 @@ def _superseded(
         # The second case is refused by wrapkit's update_frame.
         return pd.Series(data=False, index=stored.index)
 
-    # Codes are compared as they are spelled: "12" and "12.0" are two.
-    text = [c for c in key_cols if not pd.api.types.is_numeric_dtype(fresh[c])]
+    # key_strings takes the text "12.0" for the number 12, but as codes they are
+    # two: a mark at the end keeps them apart.
+    codes = [
+        c
+        for c in key_cols
+        if c != "date" and not pd.api.types.is_numeric_dtype(fresh[c])
+    ]
+    held, new = (
+        key_strings(
+            frame.assign(**{c: frame[c].astype("string") + "|" for c in codes}),
+            key_cols,
+        )
+        for frame in (stored, fresh)
+    )
     in_identity, in_key = (
         pd.Series(
-            pd.MultiIndex.from_frame(key_strings(stored, cols, text_cols=text)).isin(
-                pd.MultiIndex.from_frame(key_strings(fresh, cols, text_cols=text))
+            pd.MultiIndex.from_frame(held[cols]).isin(
+                pd.MultiIndex.from_frame(new[cols])
             ),
             index=stored.index,
         )

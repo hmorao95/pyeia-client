@@ -17,9 +17,10 @@ section says which stored files to repair or fetch again.
   in its answers, and wrapkit 0.11.0 to 0.11.2 stored it with them in a recorded
   snapshot (`WRAPKIT_SNAPSHOT=record`). Up to 0.11.5, a key with characters that
   a URL encodes was also shown in that encoded form in log records and in the
-  message of an API error; keys of letters and digits only, such as EIA's, were
-  masked there. Search older snapshots for your key before you share them, or
-  record them again; ask EIA for a new key if you have shared one that holds it.
+  message of an API error, and one with letters outside ASCII stayed in snapshots;
+  keys of plain letters and digits, such as EIA's, were masked there. Search older
+  snapshots for your key before you share them, or record them again; ask EIA for
+  a new key if you have shared one that holds it.
 
 ### Fixed
 

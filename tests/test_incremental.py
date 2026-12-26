@@ -236,21 +236,14 @@ def test_update_drops_the_flag_where_the_unit_name_tells_rows_apart(
     assert sorted(_stored(path)["value"].astype(float)) == [60, 900]
 
 
-def test_update_replaces_no_row_of_a_code_spelled_as_a_decimal(
-    serve: Callable[[_Dataset], EIA], tmp_path: Path
-) -> None:
+def test_no_row_of_a_code_spelled_as_a_decimal_is_replaced() -> None:
     """This function checks that a flag going from code ``12.0`` leaves the row of code ``12``."""
-    dataset = _Dataset(["code", "dataFlagId"])
-    eia, path = serve(dataset), tmp_path / "out.csv"
-    row = {"period": "2023", "code": "12", "value": "1", "dataFlagId": "2"}
-    dataset.rows = [row, {**row, "code": "12.0", "value": "2"}]
-    eia.update_csv(path, _ROUTE)
-    dataset.rows = [{**row, "code": "12.0", "value": "3", "dataFlagId": None}]
-    eia.update_csv(path, _ROUTE)
-    assert _stored(path)[["code", "value"]].to_numpy().tolist() == [
-        ["12", "1"],
-        ["12.0", "3"],
-    ]
+    row = {"period": "2023", "code": "12", "dataFlagId": "2", "value": "1"}
+    stored = pd.DataFrame([row, {**row, "code": "12.0"}])
+    fresh = pd.DataFrame([{**row, "code": "12.0", "dataFlagId": None}])
+    keys = ["period", "code", "dataFlagId"]
+    replaced = incremental._superseded(stored, fresh, keys, keys[:2])
+    assert replaced.tolist() == [False, True]
 
 
 def test_new_observations_without_revisions_ignores_a_changed_flag(
