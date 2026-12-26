@@ -29,11 +29,13 @@ again.
   (`energy-source-desc`) changes. These columns were part of the row key, so a
   figure that arrived was added beside its "not available" row. The fetched row
   now replaces the stored one, in both shapes. What identifies a row is its
-  period and the facets that the metadata list, without flags. The unit still
-  tells rows apart where it is a facet (the same activity in billion Btu and in
-  million tonnes of carbon dioxide), or where two rows of one answer differ in
-  the unit alone. `new_observations(include_revisions=False)` no longer returns a
-  stored observation whose flag or unit name changed.
+  period and its facets, without flags. The unit still tells rows apart where it
+  is a facet (the same activity in billion Btu and in million tonnes of carbon
+  dioxide), or where two rows of one answer differ in the unit alone. A changed
+  text in the tidy `unit` or in a `<column>-units` column is still no revision by
+  itself: the row takes it when a figure changes.
+  `new_observations(include_revisions=False)` no longer returns a stored
+  observation whose flag or unit name changed.
 - Value columns of text, such as `county`, `operating-year-month` and
   `prime-source`, are kept as EIA sends them. They came back empty, as every
   value column was turned into numbers. A column with a unit
@@ -51,7 +53,9 @@ again.
   its dates and the frequencies that the dataset offers, so a file with one date
   for each series is not checked.
 - `new_observations` also returns the rows with a figure in a value column that
-  the stored data do not have. They were left out without a word.
+  the stored data do not have. They were left out without a word. Stored data
+  that hold none of the dataset's value columns, such as keys alone, are compared
+  by period and facets, as before.
 - `new_observations` no longer reports every row of a plain `pd.read_csv` frame
   as revised on routes with an area called `NA`, which pandas reads as missing.
 - `--data generation,gross-generation` on the command line asks for two columns.

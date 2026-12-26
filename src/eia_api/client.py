@@ -1179,9 +1179,11 @@ class EIA(_EIABase, BaseClient):
         to a long CSV), this fetches the latest data and returns only the rows not
         already held: newer periods for tracked facet combinations, every row of
         combinations never extracted, and the rows with a figure in a value column
-        that the stored data do not have. With ``include_revisions`` (the default)
-        it also returns values EIA has since revised. Rows of another frequency
-        than the stored ones are refused, as in :meth:`update_csv`.
+        that the stored data do not have. (Stored data that hold none of the
+        route's value columns, such as keys alone, are compared by their keys.)
+        With ``include_revisions`` (the default) it also returns values EIA has
+        since revised. Rows of another frequency than the stored ones are refused,
+        as in :meth:`update_csv`.
 
         This is the file-free building block behind :meth:`update_csv`; reach for
         it when the delta should be returned in memory to append to a custom store
@@ -1227,17 +1229,18 @@ class EIA(_EIABase, BaseClient):
             stored, fresh, identity, route, kwargs, "The stored data"
         )
         # A measure that was added to the query is missing from every stored
-        # row. (Stored keys alone hold no measure at all: only new keys count.)
+        # row. (Stored rows without any of the route's measures, such as keys
+        # alone or figures under a name of the caller's own, show no such gap:
+        # only new keys count.)
         added: list[str] = []
-        if not set(stored.columns) <= {"date", *key_cols, *label_cols}:
+        if {*compare_cols, *self.data_columns(route)["id"]} & set(stored.columns):
             added = [c for c in compare_cols if c not in stored.columns]
         prior = stored.assign(**dict.fromkeys(added, float("nan")))
         probe = fresh.assign(_row=range(len(fresh)))
         for col in (*key_cols, *label_cols):
             # pandas reads the text "NA", EIA's name for some areas, as missing.
-            probe[col] = probe[col].mask(probe[col] == "NA")
-            if col in prior.columns:
-                prior[col] = prior[col].mask(prior[col] == "NA")
+            if col in prior.columns and not (prior[col] == "NA").any():
+                probe[col] = probe[col].mask(probe[col] == "NA")
         # Without revisions, a stored observation counts as held whatever its
         # flag or unit, and only a figure in an added measure is new.
         picked = select_new(

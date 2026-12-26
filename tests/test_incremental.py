@@ -216,6 +216,43 @@ def test_update_keeps_rows_that_only_a_plain_unit_tells_apart(
     assert sorted(_stored(path)["value"].astype(float)) == [2, 71]
 
 
+def test_update_drops_the_flag_where_the_unit_name_tells_rows_apart(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path
+) -> None:
+    """This function checks that a flag stays out of the key although the unit name is needed in it."""
+    dataset = _Dataset(_INTERNATIONAL_FACETS[:-1])
+    eia, path = serve(dataset), tmp_path / "out.csv"
+    btu, tonnes = {"unitName": "Btu", "unit": None}, {"unitName": "t", "unit": None}
+    dataset.rows = [
+        _international("2021", None, dataFlagId="2", **btu),
+        _international("2021", "60", **tonnes),
+    ]
+    eia.update_csv(path, _ROUTE)
+    dataset.rows = [
+        _international("2021", "900", **btu),
+        _international("2021", "60", **tonnes),
+    ]
+    eia.update_csv(path, _ROUTE)
+    assert sorted(_stored(path)["value"].astype(float)) == [60, 900]
+
+
+def test_update_replaces_no_row_of_a_code_spelled_as_a_decimal(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path
+) -> None:
+    """This function checks that a flag going from code ``12.0`` leaves the row of code ``12``."""
+    dataset = _Dataset(["code", "dataFlagId"])
+    eia, path = serve(dataset), tmp_path / "out.csv"
+    row = {"period": "2023", "code": "12", "value": "1", "dataFlagId": "2"}
+    dataset.rows = [row, {**row, "code": "12.0", "value": "2"}]
+    eia.update_csv(path, _ROUTE)
+    dataset.rows = [{**row, "code": "12.0", "value": "3", "dataFlagId": None}]
+    eia.update_csv(path, _ROUTE)
+    assert _stored(path)[["code", "value"]].to_numpy().tolist() == [
+        ["12", "1"],
+        ["12.0", "3"],
+    ]
+
+
 def test_new_observations_without_revisions_ignores_a_changed_flag(
     serve: Callable[[_Dataset], EIA],
 ) -> None:
@@ -469,6 +506,32 @@ def test_new_observations_accepts_stored_keys_alone(
     eia = serve(dataset)
     keys = eia.get_data(_ROUTE)[["period", "duoarea", "series", "units"]].head(1)
     assert eia.new_observations(keys, _ROUTE)["period"].tolist() == ["2024"]
+
+
+def test_new_observations_compares_a_store_with_other_names_by_its_keys(
+    serve: Callable[[_Dataset], EIA],
+) -> None:
+    """This function checks that figures stored under the caller's own name are not all new each time."""
+    dataset = _Dataset(_SPOT_FACETS)
+    dataset.rows = _spots(["2023", "2024"])
+    eia = serve(dataset)
+    stored = eia.get_data(_ROUTE).rename(columns={"value": "wti"}).head(1)
+    assert eia.new_observations(stored, _ROUTE)["period"].tolist() == ["2024"]
+
+
+def test_new_observations_tells_the_code_na_from_a_missing_one(
+    serve: Callable[[_Dataset], EIA], tmp_path: Path
+) -> None:
+    """This function checks that a stored code ``NA`` is not mixed up with a missing code."""
+    dataset = _Dataset(["code"])
+    dataset.rows = [
+        {"period": "2023", "code": "NA", "value": "1"},
+        {"period": "2023", "code": None, "value": "2"},
+    ]
+    eia, path = serve(dataset), tmp_path / "out.csv"
+    eia.update_csv(path, _ROUTE)
+    assert eia.new_observations(path, _ROUTE).empty
+    assert eia.new_observations(eia.get_data(_ROUTE), _ROUTE).empty
 
 
 @pytest.mark.parametrize("options", [{}, {"keep_default_na": False, "na_values": [""]}])

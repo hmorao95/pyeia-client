@@ -444,7 +444,9 @@ rewriting the whole file each run:
 - An observation is its period and its facets. A status flag (`dataFlagId`), a
   unit that is no facet of the dataset and a description belong to it but do not
   identify it: when one of them changes, the fetched row replaces the stored one.
-  (Where two rows of one answer differ in the unit alone, both are kept.)
+  (Where two rows of one answer differ in the unit alone, both are kept.) In the
+  tidy shape a new text in `unit` alone is no revision; the row takes it when its
+  figure changes.
 - Pass the same `frequency` on every run. Without it the dataset's default is
   fetched, not the frequency of the file, and a week or a year can carry the date
   of a day or a month. Rows of another frequency than the file's raise
@@ -477,7 +479,8 @@ print(f"added {len(new_rows)} observations")
 If you keep your data somewhere other than a CSV, `new_observations()` is the
 file-free building block. Give it what you already have (a long DataFrame or a
 long-CSV path) and it returns only the rows you are missing, including those with
-a figure in a value column that your data do not have yet.
+a figure in a value column that your data do not have yet. Data that hold none of
+the dataset's value columns, such as keys alone, are compared by period and facets.
 
 ```python
 have = my_store.load()  # any long DataFrame from a prior pull

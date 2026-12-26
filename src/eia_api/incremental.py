@@ -74,7 +74,7 @@ def _identity(
     - a description (``energy-source-desc``) right after the id it describes.
 
     Where two rows of ``frame`` differ in such a column alone, the column does
-    tell observations apart, and the whole key is returned.
+    tell observations apart, and it stays.
 
     Args:
         frame (pd.DataFrame): The fetched rows, in either shape.
@@ -104,9 +104,15 @@ def _identity(
         )
         if not describes:
             kept.append(col)
-    if frame.duplicated(kept).sum() > frame.duplicated(key_cols).sum():
-        return key_cols
-    return kept
+    identity = key_cols
+    for col in key_cols:
+        rest = [c for c in identity if c != col]
+        if (
+            col not in kept
+            and frame.duplicated(rest).sum() == frame.duplicated(identity).sum()
+        ):
+            identity = rest
+    return identity
 
 
 def _superseded(
@@ -130,10 +136,12 @@ def _superseded(
         # The second case is refused by wrapkit's update_frame.
         return pd.Series(data=False, index=stored.index)
 
+    # Codes are compared as they are spelled: "12" and "12.0" are two.
+    text = [c for c in key_cols if not pd.api.types.is_numeric_dtype(fresh[c])]
     in_identity, in_key = (
         pd.Series(
-            pd.MultiIndex.from_frame(key_strings(stored, cols)).isin(
-                pd.MultiIndex.from_frame(key_strings(fresh, cols))
+            pd.MultiIndex.from_frame(key_strings(stored, cols, text_cols=text)).isin(
+                pd.MultiIndex.from_frame(key_strings(fresh, cols, text_cols=text))
             ),
             index=stored.index,
         )
