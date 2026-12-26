@@ -73,6 +73,7 @@ from eia_api.frames import (
     _TIDY_VALUE_COLUMNS,  # For the tidy value columns
     _data_columns_frame,  # For the value-column listing
     _finish,  # For the opt-in output options
+    _number_columns,  # For leaving stored text as text
     _parse_period_series,  # For parsing period labels
     _routes_frame,  # For the child-route listing
     _rows_to_frame,  # For turning rows into a DataFrame
@@ -80,6 +81,7 @@ from eia_api.frames import (
 from eia_api.incremental import _has_content  # For spotting an empty stored CSV
 from eia_api.query import (
     _encode_data_params,  # For encoding the data parameters
+    _facet_ids,  # For the facets that the metadata list
     _facet_lists,  # For listing the facet filters once per query
     _norm_route,  # For canonical route paths
     _period_bound,  # For the start and end of a query
@@ -787,7 +789,10 @@ class EIA(_EIABase, BaseClient):
             pd.DataFrame | pl.DataFrame: By default the result as returned by
             the API: columns ``date`` then ``period``, the facet columns, and
             each requested value column with its paired ``<column>-units``
-            column (exact set as returned by the API). Empty when the query
+            column (exact set as returned by the API). A value column of
+            figures is numeric, and its cells without a figure (``NA``, ``W``,
+            ``--``, ``(s)``) are missing. One of text, such as ``county`` or
+            ``operating-year-month``, is as sent. Empty when the query
             matches nothing. ``tidy`` and ``as_polars`` change the shape and
             the library as described above.
 
@@ -823,7 +828,11 @@ class EIA(_EIABase, BaseClient):
             max_rows=max_rows,
         )
         return _finish(
-            self._to_frame(rows, columns), columns, tidy=tidy, as_polars=as_polars
+            self._to_frame(rows, columns),
+            columns,
+            _facet_ids(self.metadata(route)),
+            tidy=tidy,
+            as_polars=as_polars,
         )
 
     def _paginate(
@@ -952,8 +961,8 @@ class EIA(_EIABase, BaseClient):
         This method assembles the tidy DataFrame from accumulated rows.
 
         Coerces the requested value columns to numbers (the API returns them as
-        strings) and inserts a parsed ``date`` column ahead of the raw
-        ``period``. An empty result yields an empty frame.
+        strings), except those of text, and inserts a parsed ``date`` column
+        ahead of the raw ``period``. An empty result yields an empty frame.
 
         Args:
             rows (list[dict[str, Any]]): Accumulated raw row dictionaries.
@@ -1195,7 +1204,10 @@ class EIA(_EIABase, BaseClient):
         )
         # Only the numeric values are parsed back; labels stay text.
         existing_frame = read_existing(
-            existing, fresh, compare_cols, text_cols=["period"]
+            existing,
+            fresh,
+            _number_columns(fresh, compare_cols),
+            text_cols=["period"],
         )
         new = select_new(
             fresh,
@@ -1283,7 +1295,7 @@ class EIA(_EIABase, BaseClient):
             key_cols,
             sort_cols,
             value_cols=[*compare_cols, *label_cols],
-            number_cols=compare_cols,
+            number_cols=_number_columns(fresh, compare_cols),
             text_cols=["period"],
         )
         if result.created:
@@ -1670,7 +1682,11 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
                 break
         _log.info("Fetched %d rows from %s in %d page(s)", len(rows), route, pages)
         return _finish(
-            _rows_to_frame(rows, columns), columns, tidy=tidy, as_polars=as_polars
+            _rows_to_frame(rows, columns),
+            columns,
+            _facet_ids(await self.metadata(route)),
+            tidy=tidy,
+            as_polars=as_polars,
         )
 
 

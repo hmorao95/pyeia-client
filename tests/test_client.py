@@ -1622,6 +1622,45 @@ def test_bounds_are_sent_in_the_form_of_eia(
     assert len(dataset.queries) == 1
 
 
+@_CLIENTS
+def test_a_column_is_text_whichever_page_says_so(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that a page of digits alone does not turn a column of text into numbers."""
+    dataset = fakes._Dataset(["plantid"], ("company", "capacity"))
+    dataset.rows = [
+        {
+            "period": "2024",
+            "plantid": str(i),
+            "company": company,
+            "capacity": capacity,
+            "capacity-units": "MW",
+        }
+        for i, (company, capacity) in enumerate(
+            [("88", "1"), ("99", "2"), ("Made-up Power", "NA"), ("NA", "W")]
+        )
+    ]
+    for length in (2, 5000):
+        frame = _get_data(cls, monkeypatch, dataset, length=length)
+        assert frame["company"].tolist() == ["88", "99", "Made-up Power", "NA"]
+        assert frame["capacity"].dtype == "float64"
+        assert frame["capacity"].isna().tolist() == [False, False, True, True]
+
+
+@_CLIENTS
+def test_a_unit_code_is_a_dimension_in_the_tidy_shape(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that the metadata decide whether ``unit`` is a unit of measurement."""
+    row = {"period": "2024", "plantid": "3", "unit": "CC1", "latitude": "31"}
+    for facets, unit in ((["plantid", "unit"], None), (["plantid"], "CC1")):
+        dataset = fakes._Dataset(facets, ("latitude",))
+        dataset.rows = [row]
+        frame = _get_data(cls, monkeypatch, dataset, tidy=True)
+        assert ("unit_id" in frame) == (unit is None)
+        assert frame["unit"].fillna("none").tolist() == [unit or "none"]
+
+
 @pytest.mark.parametrize("method", ["to_csv", "to_excel", "to_parquet", "to_json"])
 def test_writers_refuse_a_start_after_the_end(
     client: EIA, tmp_path: Path, method: str
