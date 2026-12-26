@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
-These errors are in 0.8.0 and, except for the unit code in the tidy shape, in
-earlier versions. The last section says which stored files to repair or fetch
-again.
+These errors are in 0.8.0. Most are in earlier versions too, but not the unit
+code in the tidy shape, the key in snapshots and the refusal of `.xls`. The last
+section says which stored files to repair or fetch again.
 
 ### Security
 
