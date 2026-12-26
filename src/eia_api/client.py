@@ -481,6 +481,9 @@ class EIA(_EIABase, BaseClient):
         """
         This method builds the base parameter list, injecting the (validated) API key.
 
+        A client that replays a snapshot needs no key; wrapkit then gives a
+        stand-in, which is never sent.
+
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
                 append after the ``api_key`` pair.
@@ -491,14 +494,14 @@ class EIA(_EIABase, BaseClient):
         Raises:
             ValueError: If no API key was configured.
         """
-        if not self.api_key:
+        if not self.api_key and not self._replaying:
             msg = (
                 "No EIA API key configured. Pass api_key=... or set the "
                 f"{_ENV_KEY} environment variable. Register for a free key at "
                 "https://www.eia.gov/opendata/."
             )
             raise ValueError(msg)
-        return [("api_key", self.api_key), *extra]
+        return [("api_key", self.api_key or self._require_key()), *extra]
 
     # ------------------------------------------------------------------ #
     # Metadata / browsing
@@ -1336,6 +1339,9 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         """
         This method builds the base parameter list, injecting the (validated) API key.
 
+        A client that replays a snapshot needs no key; wrapkit then gives a
+        stand-in, which is never sent.
+
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
                 append after the ``api_key`` pair.
@@ -1346,14 +1352,14 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         Raises:
             ValueError: If no API key was configured.
         """
-        if not self.api_key:
+        if not self.api_key and not self._replaying:
             msg = (
                 "No EIA API key configured. Pass api_key=... or set the "
                 f"{_ENV_KEY} environment variable. Register for a free key at "
                 "https://www.eia.gov/opendata/."
             )
             raise ValueError(msg)
-        return [("api_key", self.api_key), *extra]
+        return [("api_key", self.api_key or self._require_key()), *extra]
 
     async def _request(
         self, endpoint: str, params: Sequence[tuple[str, str]]

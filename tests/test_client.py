@@ -8,6 +8,7 @@ A synthetic in-memory API is fed to the clients by monkeypatching
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For running the async client
+import json  # For the bodies of made-up answers
 import logging  # For log levels
 import operator  # For sorting the tied rows by key
 import sys  # For hiding polars from the import system
@@ -1570,7 +1571,7 @@ def test_async_concurrent_requests_queue(
 
 
 # --------------------------------------------------------------------------- #
-# Error pages
+# Error pages and snapshots
 # --------------------------------------------------------------------------- #
 _CLIENTS = pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
 
@@ -1651,3 +1652,49 @@ def test_an_answer_that_is_no_text_is_reported_by_its_status() -> None:
     error = _failing_request(client_module.AsyncEIA, 200, b"<\xff\xfe>")
     assert "HTTP 200" in str(error)
     assert isinstance(error, ValueError)
+
+
+@_CLIENTS
+def test_a_snapshot_is_replayed_without_a_key(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This function checks that the saved answers need no key, and do not hold the one used."""
+    monkeypatch.delenv("EIA_API_KEY", raising=False)
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    body = {"response": {"id": "electricity", "routes": []}}
+
+    def _ask(key: str | None) -> dict[str, Any]:
+        """This function asks for the metadata, answered by the made-up body if at all."""
+        if cls is EIA:
+            session = requests.Session()
+            answer = requests.Response()
+            answer.status_code = 200
+            answer._content = json.dumps(body).encode()
+
+            def _send(request: requests.PreparedRequest, **_k: Any) -> object:
+                """This function returns the made-up answer."""
+                answer.request, answer.url = request, str(request.url)
+                return answer
+
+            monkeypatch.setattr(session, "send", _send)
+            return EIA(api_key=key, session=session).metadata("electricity")
+
+        async def _run() -> dict[str, Any]:
+            """This function makes one request."""
+            page = httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+            async with httpx.AsyncClient(transport=page) as http:
+                eia = client_module.AsyncEIA(api_key=key, client=http)
+                return await eia.metadata("electricity")
+
+        return asyncio.run(_run())
+
+    recorded = _ask(_CANARY)
+    saved = [p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file()]
+    assert saved
+    assert not any("canary" in text for text in saved)
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    assert _ask(None) == recorded
+    monkeypatch.delenv("WRAPKIT_SNAPSHOT")
+    with pytest.raises(ValueError, match="No EIA API key configured"):
+        _ask(None)
