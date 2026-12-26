@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
 These errors are in 0.8.0. Most are in earlier versions too, but not the unit
 code in the tidy shape, the key in snapshots and the refusal of `.xls`. The last
 section says which stored files to repair or fetch again.
@@ -537,7 +539,8 @@ section says which stored files to repair or fetch again.
   interrogate (docstring coverage), codespell, pre-commit hooks, and GitHub
   Actions CI and publish workflows.
 
-[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/hmorao95/pyeia-client/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/hmorao95/pyeia-client/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hmorao95/pyeia-client/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/hmorao95/pyeia-client/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/hmorao95/pyeia-client/compare/v0.6.0...v0.7.0
