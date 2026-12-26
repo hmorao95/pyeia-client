@@ -78,7 +78,13 @@ from eia_api.frames import (
     _routes_frame,  # For the child-route listing
     _rows_to_frame,  # For turning rows into a DataFrame
 )
-from eia_api.incremental import _has_content  # For spotting an empty stored CSV
+from eia_api.incremental import (
+    _has_content,  # For spotting an empty stored CSV
+    _identity,  # For the columns that identify an observation
+    _replacing,  # For replacing a stored CSV whole
+    _superseded,  # For the stored rows that a fresh row replaces
+    _without_unit_code,  # For tidy files stored without the unit code
+)
 from eia_api.query import (
     _encode_data_params,  # For encoding the data parameters
     _facet_ids,  # For the facets that the metadata list
@@ -97,6 +103,7 @@ if TYPE_CHECKING:
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
     import polars as pl  # For the polars return type
+    from wrapkit.incremental import UpdateResult  # For the outcome of an update
     from wrapkit.log import RedactFilter  # For the key redaction filter type
 
 
@@ -375,10 +382,12 @@ class EIA(_EIABase, BaseClient):
     manager, or call :meth:`close`, to close a session it created.
     """
 
-    # The pair of column families that are *not* part of a row's identity: the
+    # The pair of column families that are *not* part of a row's key: the
     # requested value columns and their paired "<column>-units" strings. Every
     # other column (the period plus the facet columns) forms the natural key used
-    # by the incremental helpers to decide which rows are new or revised.
+    # by the incremental helpers to decide which rows are new or revised. Of
+    # these, a flag, a unit that is no facet and a description only describe the
+    # row (see incremental._identity).
     _UNITS_SUFFIX: ClassVar[str] = "-units"
 
     # Bound just after :class:`AsyncEIA` is defined (below), so the async client
@@ -1199,20 +1208,21 @@ class EIA(_EIABase, BaseClient):
             # columns to compare on either.
             _log.info("%s: no rows fetched", route)
             return fresh
-        key_cols, compare_cols, label_cols = self._row_key(
-            fresh, value_cols, tidy=bool(kwargs.get("tidy"))
-        )
+        tidy = bool(kwargs.get("tidy"))
         # Only the numeric values are parsed back; labels stay text.
-        existing_frame = read_existing(
-            existing,
-            fresh,
-            _number_columns(fresh, compare_cols),
-            text_cols=["period"],
-        )
+        numbers = _number_columns(fresh, ["value"] if tidy else value_cols)
+        stored = read_existing(existing, fresh, numbers, text_cols=["period"])
+        if tidy:
+            fresh = _without_unit_code(fresh, stored)
+        key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
+        facet_ids = _facet_ids(self.metadata(route))
+        identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
+        # Without revisions, a stored observation counts as held whatever its
+        # flag or unit.
         new = select_new(
             fresh,
-            existing_frame,
-            key_cols,
+            stored,
+            key_cols if include_revisions else identity,
             [*compare_cols, *label_cols],
             include_revisions=include_revisions,
         )
@@ -1244,6 +1254,12 @@ class EIA(_EIABase, BaseClient):
         and has the same bytes on every run. Use the same ``tidy`` setting on
         every run: a stored file of another shape raises
         ``wrapkit.incremental.SchemaChangeError``.
+
+        A status flag (``dataFlagId``), a unit that is no facet of the route and
+        a description are not part of an observation's identity: when one of
+        them changes, the fetched row takes the place of the stored one. A file
+        that holds both, written by version 0.8.0 or earlier, loses the older
+        row when an update covers the period.
 
         Args:
             path (str | Path): Long-format CSV to create or update in place.
@@ -1278,10 +1294,25 @@ class EIA(_EIABase, BaseClient):
             # file as a first run.
             path.write_bytes(b"")
 
+        # The stored rows as text.
+        stored = read_existing(path, fresh, text_cols=["period"])
+        in_columns = _without_unit_code(fresh, stored) if tidy else fresh
+        recoded = len(in_columns.columns) < len(fresh.columns)
+        fresh = in_columns
         key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
+        if recoded:
+            # Such a file has the code as the unit of measures without one.
+            label_cols.append("unit")
+            _log.warning(
+                "%s was written without the unit codes (unit_id); it goes on without "
+                "them. Fetch it again into a new file to have them",
+                path,
+            )
+        facet_ids = _facet_ids(self.metadata(route))
+        identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
         # wrapkit's update_frame reads the stored rows (parsing only the
-        # numeric values back; labels and ``period`` stay text), picks the new
-        # and revised rows, upserts them (the fresh row wins wherever a key
+        # numeric values back; text, labels and ``period`` stay text), picks the
+        # new and revised rows, upserts them (the fresh row wins wherever a key
         # collides, stored history absent from ``fresh`` is kept) and writes
         # the file with the same bytes on every run. The default shape sorts
         # by its key (period first); the tidy shape by its dimensions, then
@@ -1289,15 +1320,43 @@ class EIA(_EIABase, BaseClient):
         sort_cols = (
             [*(c for c in key_cols if c != "date"), "date"] if tidy else key_cols
         )
-        result = update_frame(
-            path,
-            fresh,
-            key_cols,
-            sort_cols,
-            value_cols=[*compare_cols, *label_cols],
-            number_cols=_number_columns(fresh, compare_cols),
-            text_cols=["period"],
-        )
+
+        def update(target: Path) -> UpdateResult:
+            """
+            This function merges the fetched rows into a file.
+
+            Args:
+                target (Path): The stored file, or the draft of its replacement.
+
+            Returns:
+                UpdateResult: What wrapkit's ``update_frame`` reports.
+            """
+            return update_frame(
+                target,
+                fresh,
+                key_cols,
+                sort_cols,
+                value_cols=[*compare_cols, *label_cols],
+                number_cols=_number_columns(fresh, compare_cols, stored),
+                text_cols=["period"],
+            )
+
+        replaced = _superseded(stored, fresh, key_cols, identity)
+        if replaced.any():
+            # update_frame would add the fetched rows beside these.
+            with _replacing(path) as draft:
+                stored[~replaced].to_csv(
+                    draft, index=False, lineterminator="\n", encoding="utf-8"
+                )
+                result = update(draft)
+            _log.info(
+                "Replaced %d stored rows of %s whose flag, unit or description changed",
+                int(replaced.sum()),
+                path,
+            )
+        else:
+            result = update(path)
+        self._log_repeated(path, stored[~replaced], key_cols, identity)
         if result.created:
             _log.info("Created %s with %d rows", path, result.rows)
         elif not result.written:
@@ -1310,6 +1369,32 @@ class EIA(_EIABase, BaseClient):
                 result.rows,
             )
         return result.changes
+
+    @staticmethod
+    def _log_repeated(
+        path: Path, kept: pd.DataFrame, key_cols: list[str], identity: list[str]
+    ) -> None:
+        """
+        This method warns of observations that a file still holds more than once.
+
+        Args:
+            path (Path): The stored file.
+            kept (pd.DataFrame): The stored rows that the update did not cover
+                or that it left as they were.
+            key_cols (list[str]): The columns of the row key.
+            identity (list[str]): Those that identify an observation.
+        """
+        if identity == key_cols or not set(identity) <= set(kept.columns):
+            return
+        repeated = int(kept.duplicated(identity).sum())
+        if repeated:
+            _log.warning(
+                "%s holds %d rows of an observation that it also holds with another "
+                "flag, unit or description; an update that covers their periods (run "
+                "it without start) keeps the current row of each",
+                path,
+                repeated,
+            )
 
 
 class AsyncEIA(_EIABase, AsyncBaseClient):

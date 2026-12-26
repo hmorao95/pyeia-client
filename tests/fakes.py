@@ -314,3 +314,53 @@ class _Dataset:
     ) -> dict[str, Any]:
         """This method is the same for ``AsyncEIA._request``."""
         return self(endpoint, params)
+
+
+def _international(
+    period: str, value: str | None, **changes: str | None
+) -> dict[str, Any]:
+    """This function returns a row as the ``international`` route sends it, with ``changes``."""
+    return {
+        "period": period,
+        "productId": "57",
+        "productName": "Crude oil including lease condensate",
+        "activityId": "1",
+        "activityName": "Production",
+        "countryRegionId": "AAA",
+        "countryRegionName": "Made-up country",
+        "countryRegionTypeId": "c",
+        "countryRegionTypeName": "Country",
+        "dataFlagId": None,
+        "dataFlagDescription": None,
+        "unitName": "thousand barrels per day",
+        "value": value,
+        "unit": "TBPD",
+        **changes,
+    }
+
+
+_INTERNATIONAL_FACETS = [
+    "productId",
+    "activityId",
+    "countryRegionId",
+    "countryRegionTypeId",
+    "dataFlagId",
+    "unit",
+]
+
+
+def _spot(period: str, value: str, **changes: str | None) -> dict[str, Any]:
+    """This function returns a row as the ``petroleum/pri/spt`` route sends it, with ``changes``."""
+    return {
+        "period": period,
+        "duoarea": "YCUOK",
+        "area-name": "NA",
+        "series": "RWTC",
+        "series-description": "Spot price (Dollars per Barrel)",
+        "value": value,
+        "units": "$/BBL",
+        **changes,
+    }
+
+
+_SPOT_FACETS = ["duoarea", "series"]
