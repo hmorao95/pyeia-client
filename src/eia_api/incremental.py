@@ -367,8 +367,8 @@ def _check_frequency(
         not got.empty
         and _HOURS[gets[-1]] < _HOURS[has]
         and len(held) >= _REGULAR_GAPS
-        and held.map(lambda gap: _frequency_of(gap, names)).eq(has).mean()
-        >= _REGULAR_SHARE
+        and sum(_frequency_of(gap, names) == has for gap in held.tolist())
+        >= _REGULAR_SHARE * len(held)
         and held_rows["date"].dt.month.isin(_FIRST_MONTHS.get(has, range(13))).all()
     )
     if finer or coarser:
