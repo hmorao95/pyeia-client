@@ -1571,9 +1571,71 @@ def test_async_concurrent_requests_queue(
 
 
 # --------------------------------------------------------------------------- #
-# Error pages and snapshots
+# Facet filters, bounds, error pages and snapshots
 # --------------------------------------------------------------------------- #
+def _get_data(
+    cls: type[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    dataset: fakes._Dataset,
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """This function fetches ``dataset`` through either client."""
+    eia = cls(api_key="test-key")
+    if cls is EIA:
+        monkeypatch.setattr(eia, "_request", dataset)
+        frame: pd.DataFrame = eia.get_data("some/route", **kwargs)
+        return frame
+    monkeypatch.setattr(eia, "_request", dataset.later)
+    later: pd.DataFrame = asyncio.run(eia.get_data("some/route", **kwargs))
+    return later
+
+
 _CLIENTS = pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
+
+
+@_CLIENTS
+def test_a_generator_filters_every_page(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that facet values from a generator are sent with each page."""
+    dataset = fakes._Dataset(["series"])
+    dataset.rows = [{"period": str(y), "series": "A", "value": "1"} for y in range(5)]
+    facets = {"series": (s for s in ("A", "B"))}
+    frame = _get_data(cls, monkeypatch, dataset, facets=facets, length=2)
+    assert len(frame) == 5
+    assert len(dataset.queries) == 3
+    for query in dataset.queries:
+        assert [v for k, v in query if k == "facets[series][]"] == ["A", "B"]
+
+
+@_CLIENTS
+def test_bounds_are_sent_in_the_form_of_eia(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that both clients rewrite or refuse the bounds of a query."""
+    dataset = fakes._Dataset(["series"])
+    _get_data(cls, monkeypatch, dataset, start="15/01/2026", end="2026-02")
+    sent = dict(dataset.queries[0])
+    assert (sent["start"], sent["end"]) == ("2026-01-15", "2026-02")
+    with pytest.raises(ValueError, match="start='01/11/2026'"):
+        _get_data(cls, monkeypatch, dataset, start="01/11/2026")
+    assert len(dataset.queries) == 1
+
+
+@pytest.mark.parametrize("method", ["to_csv", "to_excel", "to_parquet", "to_json"])
+def test_writers_refuse_a_start_after_the_end(
+    client: EIA, tmp_path: Path, method: str
+) -> None:
+    """This function checks that swapped bounds do not replace a good file by an empty one."""
+    suffix = {"to_excel": "xlsx"}.get(method, method.removeprefix("to_"))
+    path = tmp_path / f"price.{suffix}"
+    path.write_bytes(b"what was there")
+    write = getattr(client, method)
+    with pytest.raises(ValueError, match="is after end="):
+        write(path, route=_ROUTE, start="2020-03", end="2020-01")
+    assert path.read_bytes() == b"what was there"
+    write(path, route=_ROUTE, start="2020-01", end="2020-03")
+    assert path.read_bytes() != b"what was there"
 
 
 _CANARY = "made/up+canary=key 77"

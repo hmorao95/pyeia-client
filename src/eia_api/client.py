@@ -80,7 +80,10 @@ from eia_api.frames import (
 from eia_api.incremental import _has_content  # For spotting an empty stored CSV
 from eia_api.query import (
     _encode_data_params,  # For encoding the data parameters
+    _facet_lists,  # For listing the facet filters once per query
     _norm_route,  # For canonical route paths
+    _period_bound,  # For the start and end of a query
+    _refuse_reversed,  # For a start after the end
     _total_sort,  # For the stable sort keys
 )
 
@@ -746,13 +749,18 @@ class EIA(_EIABase, BaseClient):
                 ``None`` (default) requests every value column the dataset has.
             facets (Mapping[str, str | Iterable[str]] | None): Facet filters as a
                 mapping of facet id to one value or several, e.g.
-                ``{"stateid": "CO", "sectorid": ["RES", "COM"]}``. ``None`` applies
-                no filter (see :meth:`facets`, :meth:`facet_values`).
+                ``{"stateid": "CO", "sectorid": ["RES", "COM"]}``. Several
+                values may also be a set, an array, a column or a generator.
+                ``None`` applies no filter (see :meth:`facets`,
+                :meth:`facet_values`).
             frequency (str | None): Periodicity to request (e.g. ``"monthly"``,
                 ``"annual"``); ``None`` uses the dataset default (see
                 :meth:`frequencies`).
             start (str | None): Inclusive lower period bound in the dataset's
                 period format (e.g. ``"2015"``, ``"2015-01"``, ``"2015-01-01"``).
+                Another spelling with one reading, such as ``"31/01/2015"`` or a
+                date object, is rewritten; one with two, such as
+                ``"01/02/2015"``, is refused.
             end (str | None): Inclusive upper period bound, same formats.
             sort (Sequence[tuple[str, str]] | None): Sort keys as
                 ``(column, direction)`` pairs with direction ``"asc"`` or
@@ -784,11 +792,15 @@ class EIA(_EIABase, BaseClient):
             the library as described above.
 
         Raises:
-            ValueError: If ``length`` is not positive.
+            ValueError: If ``length`` is not positive, a facet has no values, or
+                ``start`` or ``end`` is not a period or has two readings.
         """
         if length <= 0:
             msg = f"length must be a positive integer, got {length}."
             raise ValueError(msg)
+        start, end = _period_bound(start, "start"), _period_bound(end, "end")
+        # Listed once: a generator would be empty on the second page.
+        facets = _facet_lists(facets)
 
         route = self._normalize_route(route)
         columns = self._resolve_data(route, data)
@@ -955,6 +967,23 @@ class EIA(_EIABase, BaseClient):
     # ------------------------------------------------------------------ #
     # Export
     # ------------------------------------------------------------------ #
+    def _rows_to_write(self, kwargs: Mapping[str, Any]) -> pd.DataFrame:
+        """
+        This method fetches the rows of a file writer.
+
+        A ``start`` after the ``end`` is refused first: it gives no rows, and
+        an empty file would take the place of a good one.
+
+        Args:
+            kwargs (Mapping[str, Any]): The arguments for :meth:`get_data`.
+
+        Returns:
+            pd.DataFrame: The rows.
+        """
+        _refuse_reversed(kwargs.get("start"), kwargs.get("end"))
+        frame: pd.DataFrame = self.get_data(**kwargs)
+        return frame
+
     def to_csv(self, path: str | Path, **kwargs: Any) -> Path:
         """
         This method fetches data and writes it to a CSV file in one step.
@@ -970,7 +999,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "csv")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -992,7 +1021,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs).copy()
+        frame = self._rows_to_write(kwargs).copy()
         path = Path(path)
         # Excel renders a datetime cell with a time component; convert the parsed
         # dates to plain ``date`` objects so Excel shows just the day.
@@ -1020,7 +1049,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "parquet")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -1039,7 +1068,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "json")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -1589,11 +1618,15 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
             sync client for the same arguments.
 
         Raises:
-            ValueError: If ``length`` is not positive.
+            ValueError: If ``length`` is not positive, a facet has no values, or
+                ``start`` or ``end`` is not a period or has two readings.
         """
         if length <= 0:
             msg = f"length must be a positive integer, got {length}."
             raise ValueError(msg)
+        start, end = _period_bound(start, "start"), _period_bound(end, "end")
+        # Listed once: a generator would be empty on the second page.
+        facets = _facet_lists(facets)
 
         route = _norm_route(route)
         columns = await self._resolve_data(route, data)
