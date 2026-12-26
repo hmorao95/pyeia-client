@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+These errors are in 0.8.0 and, except for the unit code in the tidy shape, in
+earlier versions. The last section says which stored files to repair or fetch
+again.
+
 ### Security
 
 - Require wrapkit 0.11.6 (`wrapkit>=0.11.6,<0.12`). EIA can repeat the API key
@@ -16,6 +20,81 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   message of an API error; keys of letters and digits only, such as EIA's, were
   masked there. Search older snapshots for your key before you share them, or
   record them again; ask EIA for a new key if you have shared one that holds it.
+
+### Fixed
+
+- `update_csv` no longer keeps two rows of one observation when a status flag
+  (`dataFlagId`, on the `international` routes), the name of a unit (`unitName`),
+  a unit column that is no facet (`units`) or a description
+  (`energy-source-desc`) changes. These columns were part of the row key, so a
+  figure that arrived was added beside its "not available" row. The fetched row
+  now replaces the stored one, in both shapes. What identifies a row is its
+  period and the facets that the metadata list, without flags. The unit still
+  tells rows apart where it is a facet (the same activity in billion Btu and in
+  million tonnes of carbon dioxide), or where two rows of one answer differ in
+  the unit alone. `new_observations(include_revisions=False)` no longer returns a
+  stored observation whose flag or unit name changed.
+- Value columns of text, such as `county`, `operating-year-month` and
+  `prime-source`, are kept as EIA sends them. They came back empty, as every
+  value column was turned into numbers. A column with a unit
+  (`<column>-units`), or called `value`, is always one of numbers. A column
+  without one is text if any of the fetched cells, on all pages, is neither a
+  number nor a mark for a missing figure (`NA`, `W`, `--`, `Q`, `(s)`, empty).
+  The tidy `value` still holds numbers only, and a warning now names the
+  columns of text.
+- `update_csv` and `new_observations` raise `ValueError` when the rows are of
+  another frequency than the stored ones, and the file is left as it was. An
+  update without `frequency` fetches the dataset's default: weekly means
+  replaced the Friday prices of a daily file, and in the tidy shape, which dates
+  every period by its first day, a yearly figure replaced January's. The
+  frequency of a file is told by the distance between its dates, so a file with
+  one date for each series is not checked.
+- `new_observations` also returns the rows with a figure in a value column that
+  the stored data do not have. They were left out without a word.
+- `new_observations` no longer reports every row of a plain `pd.read_csv` frame
+  as revised on routes with an area called `NA`, which pandas reads as missing.
+- `--data generation,gross-generation` on the command line asks for two columns.
+  A list with a hyphen in a name was sent as one name, with or without brackets.
+- In the tidy shape the facet `unit` of the generator inventory, the code of a
+  generating unit, is a dimension, `unit_id`. It was given as the unit of
+  measurement of columns without one, such as `latitude`, and was missing from
+  the other rows.
+- A client that replays a wrapkit snapshot (`WRAPKIT_SNAPSHOT=replay`) needs no
+  API key.
+- Facet values from a generator are sent with every page. The second page raised
+  a `ValueError` about an empty list.
+- An answer that is no JSON, such as an HTML error page, is reported with its
+  HTTP status, by the status error if it has one. It raised a JSON error that
+  named neither the status nor the endpoint.
+- The help text and the README no longer offer `.xls`, which is refused.
+- `start` and `end` are checked. EIA's own forms are sent as they are; another
+  spelling with one reading (`2026/01/15`, `15/01/2026`, `1Q2026`, a date or a
+  `Timestamp`) is rewritten, and one with two readings (`01/11/2026`) or none
+  raises `ValueError`.
+- `to_csv`, `to_excel`, `to_parquet` and `to_json` refuse a `start` after the
+  `end`, which replaced an existing file by an empty one.
+
+### Stored files to repair or fetch again
+
+- Files kept with `update_csv` that hold an observation twice: two rows with the
+  same `period` (`date` in the tidy shape) and the same facets that differ only
+  in `dataFlagId`, `unitName`, `units` or a description. The next `update_csv`
+  that covers those periods removes the older row, so one run without `start`
+  repairs the file. Until then a warning gives the number of such rows.
+- Files with an empty column that should hold text (`county`,
+  `operating-year-month`, `operating-company`). One `update_csv` without `start`
+  fills it; write the files of `to_csv`, `to_excel`, `to_parquet` and `to_json`
+  again.
+- Files that were ever updated with another `frequency` than they began with,
+  or without it where the dataset's default differs, such as a daily file of
+  spot prices. The replaced values look like ordinary ones, so delete such a file
+  and fetch it again with its `frequency`.
+- Tidy files of the generator inventory: they have no column `unit_id`, and
+  codes such as `CC1` as the `unit` of `latitude`. `update_csv` goes on with
+  them in their old columns, with a warning; delete the file and fetch it again
+  to have the unit codes.
+- Your own store filled from `new_observations` after a value column was added
+  to the query: the column is empty for the older periods. Compare it once more.
 
 ## [0.8.0] - 2026-12-24
 

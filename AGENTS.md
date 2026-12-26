@@ -18,9 +18,12 @@ Layout:
   - `client.py`: the `EIA` and `AsyncEIA` clients, `RATE_LIMIT` and key
     redaction; the only module that makes HTTP requests.
   - `models.py`: the `Route` record.
-  - `query.py`: route paths, `/data` parameters and the sort order.
+  - `query.py`: route paths, `/data` parameters, the checks of `start`, `end`
+    and the facet filters, and the sort order.
   - `frames.py`: route and column listings, rows, dates and the tidy shape.
-  - `incremental.py`: helpers for `update_csv`.
+  - `incremental.py`: helpers for `update_csv` and `new_observations`: what
+    identifies an observation (period and facets, not a flag, a unit name or a
+    description), the frequency of stored rows, and replacing a file.
   - `exceptions.py`: wrapkit's `RateLimitError`, re-exported.
   - `cli.py`: the Fire CLI, `main()` and `cli()`, the console-script entry
     point (`pyeia-client = "eia_api.cli:cli"`).
@@ -104,10 +107,12 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
   point, which calls `_send`; the hooks keep the API's behaviour:
   `_resolve_key` falls back to `EIA_API_KEY` for a missing or empty key,
   `_check` accepts every answer and `_decode_json` raises for the API's
-  top-level `error` field before the HTTP status. Tests mock `_request` (or
-  `session.get`); never hit the network in tests.
+  top-level `error` field before the HTTP status, and names the status of an
+  answer that is no JSON. Tests mock `_request` (or `session.get`); never hit
+  the network in tests.
 - **Secrets**: the API key is never logged or written to a file. Keep it that
-  way.
+  way. EIA can repeat it in an answer, so an error never quotes the answer's
+  text, and wrapkit masks it in recorded snapshots (0.11.6 or later).
 - **No response cache**: the package keeps no copy of API answers on disk;
   every call goes to the API (provider terms restrict storing their content).
   Do not add one back. The only memo is the per-client, in-memory route
