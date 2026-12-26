@@ -8,6 +8,7 @@ A synthetic in-memory API is fed to the clients by monkeypatching
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For running the async client
+import json  # For the bodies of made-up answers
 import logging  # For log levels
 import operator  # For sorting the tied rows by key
 import sys  # For hiding polars from the import system
@@ -1567,3 +1568,241 @@ def test_async_concurrent_requests_queue(
 
     asyncio.run(_run())
     assert clock.sleeps == [pytest.approx(0.5), pytest.approx(0.5)]
+
+
+# --------------------------------------------------------------------------- #
+# Facet filters, bounds, error pages and snapshots
+# --------------------------------------------------------------------------- #
+def _get_data(
+    cls: type[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    dataset: fakes._Dataset,
+    **kwargs: Any,
+) -> pd.DataFrame:
+    """This function fetches ``dataset`` through either client."""
+    eia = cls(api_key="test-key")
+    if cls is EIA:
+        monkeypatch.setattr(eia, "_request", dataset)
+        frame: pd.DataFrame = eia.get_data("some/route", **kwargs)
+        return frame
+    monkeypatch.setattr(eia, "_request", dataset.later)
+    later: pd.DataFrame = asyncio.run(eia.get_data("some/route", **kwargs))
+    return later
+
+
+_CLIENTS = pytest.mark.parametrize("cls", [EIA, client_module.AsyncEIA])
+
+
+@_CLIENTS
+def test_a_generator_filters_every_page(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that facet values from a generator are sent with each page."""
+    dataset = fakes._Dataset(["series"])
+    dataset.rows = [{"period": str(y), "series": "A", "value": "1"} for y in range(5)]
+    facets = {"series": (s for s in ("A", "B"))}
+    frame = _get_data(cls, monkeypatch, dataset, facets=facets, length=2)
+    assert len(frame) == 5
+    assert len(dataset.queries) == 3
+    for query in dataset.queries:
+        assert [v for k, v in query if k == "facets[series][]"] == ["A", "B"]
+
+
+@_CLIENTS
+def test_bounds_are_sent_in_the_form_of_eia(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that both clients rewrite or refuse the bounds of a query."""
+    dataset = fakes._Dataset(["series"])
+    _get_data(cls, monkeypatch, dataset, start="15/01/2026", end="2026-02")
+    sent = dict(dataset.queries[0])
+    assert (sent["start"], sent["end"]) == ("2026-01-15", "2026-02")
+    with pytest.raises(ValueError, match="start='01/11/2026'"):
+        _get_data(cls, monkeypatch, dataset, start="01/11/2026")
+    assert len(dataset.queries) == 1
+
+
+@_CLIENTS
+def test_a_column_is_text_whichever_page_says_so(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that a page of digits alone does not turn a column of text into numbers."""
+    dataset = fakes._Dataset(["plantid"], ("company", "capacity"))
+    dataset.rows = [
+        {
+            "period": "2024",
+            "plantid": str(i),
+            "company": company,
+            "capacity": capacity,
+            "capacity-units": "MW",
+        }
+        for i, (company, capacity) in enumerate(
+            [("88", "1"), ("99", "2"), ("Made-up Power", "NA"), ("NA", "W")]
+        )
+    ]
+    for length in (2, 5000):
+        frame = _get_data(cls, monkeypatch, dataset, length=length)
+        assert frame["company"].tolist() == ["88", "99", "Made-up Power", "NA"]
+        assert frame["capacity"].dtype == "float64"
+        assert frame["capacity"].isna().tolist() == [False, False, True, True]
+
+
+@_CLIENTS
+def test_a_unit_code_is_a_dimension_in_the_tidy_shape(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that the metadata decide whether ``unit`` is a unit of measurement."""
+    row = {"period": "2024", "plantid": "3", "unit": "CC1", "latitude": "31"}
+    for facets, unit in ((["plantid", "unit"], None), (["plantid"], "CC1")):
+        dataset = fakes._Dataset(facets, ("latitude",))
+        dataset.rows = [row]
+        frame = _get_data(cls, monkeypatch, dataset, tidy=True)
+        assert ("unit_id" in frame) == (unit is None)
+        assert frame["unit"].fillna("none").tolist() == [unit or "none"]
+
+
+@pytest.mark.parametrize("method", ["to_csv", "to_excel", "to_parquet", "to_json"])
+def test_writers_refuse_a_start_after_the_end(
+    client: EIA, tmp_path: Path, method: str
+) -> None:
+    """This function checks that swapped bounds do not replace a good file by an empty one."""
+    suffix = {"to_excel": "xlsx"}.get(method, method.removeprefix("to_"))
+    path = tmp_path / f"price.{suffix}"
+    path.write_bytes(b"what was there")
+    write = getattr(client, method)
+    with pytest.raises(ValueError, match="is after end="):
+        write(path, route=_ROUTE, start="2020-03", end="2020-01")
+    assert path.read_bytes() == b"what was there"
+    write(path, route=_ROUTE, start="2020-01", end="2020-03")
+    assert path.read_bytes() != b"what was there"
+
+
+_CANARY = "made/up+canary=key 77"
+_CANARY_QUOTED = "made%2Fup%2Bcanary%3Dkey+77"
+
+
+def _failing_request(cls: type[Any], status: int, content: bytes) -> BaseException:
+    """This function returns what either client raises for an answer with ``content``."""
+    if cls is EIA:
+
+        class _Session(requests.Session):
+            """This class answers every request with the same page."""
+
+            def send(  # ruff: ignore[unused-self] - overrides requests' method
+                self, request: requests.PreparedRequest, **_k: Any
+            ) -> requests.Response:
+                """This method returns the page."""
+                answer = requests.Response()
+                answer.status_code = status
+                answer.reason = "Made-up reason"
+                answer.url = str(request.url)
+                answer.request = request
+                answer.headers["Content-Type"] = "text/html"
+                answer._content = content
+                return answer
+
+        eia = EIA(api_key=_CANARY, session=_Session())
+        with pytest.raises((ValueError, requests.RequestException)) as info:
+            eia.metadata("electricity")
+        return info.value
+
+    async def _run() -> None:
+        """This function makes one request."""
+        page = httpx.MockTransport(
+            lambda _: httpx.Response(
+                status, content=content, headers={"Content-Type": "text/html"}
+            )
+        )
+        async with httpx.AsyncClient(transport=page) as http:
+            eia = client_module.AsyncEIA(api_key=_CANARY, client=http)
+            await eia.metadata("electricity")
+
+    with pytest.raises((ValueError, httpx.HTTPError)) as info_later:
+        asyncio.run(_run())
+    return info_later.value
+
+
+@_CLIENTS
+@pytest.mark.parametrize("status", [200, 403])
+def test_an_error_page_is_reported_by_its_status(
+    cls: type[Any], status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """This function checks that an HTML answer names its HTTP status and never the key."""
+    page = (
+        f"<html>Access denied: /v2/electricity?api_key={_CANARY_QUOTED} "
+        f"(key {_CANARY}) or ?api_key={_CANARY_QUOTED[:12]}</html>"
+    )
+    with caplog.at_level(logging.DEBUG, logger="eia_api"):
+        error: BaseException | None = _failing_request(cls, status, page.encode())
+    assert str(status) in str(error)
+    if status == 200:
+        assert isinstance(error, ValueError)
+        assert "text/html instead of JSON" in str(error)
+    else:
+        assert isinstance(error, (requests.HTTPError, httpx.HTTPError))
+    texts = [caplog.text]
+    while error is not None:
+        texts += [str(error), repr(error), str(vars(error).get("doc", ""))]
+        error = error.__cause__ or error.__context__
+    for part in (_CANARY, _CANARY_QUOTED, "up+canary", "up%2Bcanary", "made%2Fup"):
+        assert not any(part in text for text in texts), part
+
+
+def test_an_answer_that_is_no_text_is_reported_by_its_status() -> None:
+    """This function checks bytes that httpx cannot decode, which raise no JSON error."""
+    error = _failing_request(client_module.AsyncEIA, 200, b"<\xff\xfe>")
+    assert "HTTP 200" in str(error)
+    assert isinstance(error, ValueError)
+
+
+@_CLIENTS
+def test_a_snapshot_is_replayed_without_a_key(
+    cls: type[Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This function checks that the saved answers need no key, and do not hold the one used."""
+    monkeypatch.delenv("EIA_API_KEY", raising=False)
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    body = {
+        "response": {"id": "electricity", "routes": []},
+        # EIA repeats the query in its answer, with the key.
+        "request": {
+            "params": {"api_key": _CANARY},
+            "url": f"/v2/electricity?api_key={_CANARY_QUOTED}",
+        },
+    }
+
+    def _ask(key: str | None) -> dict[str, Any]:
+        """This function asks for the metadata, answered by the made-up body if at all."""
+        if cls is EIA:
+            session = requests.Session()
+            answer = requests.Response()
+            answer.status_code = 200
+            answer._content = json.dumps(body).encode()
+
+            def _send(request: requests.PreparedRequest, **_k: Any) -> object:
+                """This function returns the made-up answer."""
+                answer.request, answer.url = request, str(request.url)
+                return answer
+
+            monkeypatch.setattr(session, "send", _send)
+            return EIA(api_key=key, session=session).metadata("electricity")
+
+        async def _run() -> dict[str, Any]:
+            """This function makes one request."""
+            page = httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+            async with httpx.AsyncClient(transport=page) as http:
+                eia = client_module.AsyncEIA(api_key=key, client=http)
+                return await eia.metadata("electricity")
+
+        return asyncio.run(_run())
+
+    recorded = _ask(_CANARY)
+    saved = [p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file()]
+    assert saved
+    assert not any("canary" in text for text in saved)
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    assert _ask(None) == recorded
+    monkeypatch.delenv("WRAPKIT_SNAPSHOT")
+    with pytest.raises(ValueError, match="No EIA API key configured"):
+        _ask(None)

@@ -33,6 +33,17 @@ The tidy frame has a parsed `date` column first, then the API's `period`, the
 facet columns, and each requested value column with its `<column>-units`
 companion. Pagination past the 5000-row cap is automatic.
 
+Value columns of figures are numbers, with cells such as `NA`, `W` or `--`
+missing. Value columns of text, such as `county` and `operating-year-month` of
+the generator inventory, are kept as sent. A column with a unit always holds
+figures; one without is text if any fetched cell is neither a number nor one of
+EIA's marks for a missing figure.
+
+`start` and `end` are written as EIA writes periods (`2015`, `2015-01`,
+`2015-Q1`, `2015-01-31`, `2015-01-31T03`). Another spelling with one reading
+(`31/01/2015`, a date object) is rewritten, one with two (`01/02/2015`) is
+refused.
+
 ## Tidy output and polars
 
 Both are opt-in; the default frame above never changes.
@@ -41,11 +52,13 @@ Both are opt-in; the default frame above never changes.
 returns exactly these columns: `date` (period start, `datetime64[ns]`), the facet
 ids as string dimension columns (snake_case codes, plus `<facet>_name` for a
 facet's label where the API sends one), `variable` (the measure id), `value`
-(float64; non-numeric cells become NaN) and `unit` (from the `<measure>-units`
+(float64; non-numeric cells become NaN, and a warning names columns of text) and `unit` (from the `<measure>-units`
 column, or the route's one `units` or `unit` column; `<NA>` when absent). Each
 requested measure becomes its own block of rows, sorted by the dimensions, then
 `date`. On the `international` routes the unit is itself a facet: its code (`TJ`)
-is a dimension, `unit_id`, and `unit` holds its label (`terajoules`).
+is a dimension, `unit_id`, and `unit` holds its label (`terajoules`). The code of
+a generating unit in the generator inventory is also kept as `unit_id`, and is
+never taken for a unit of measurement.
 
 ```python
 eia.get_data("electricity/retail-sales", data=["price", "sales"], tidy=True)
@@ -68,7 +81,7 @@ eia.update_csv("retail_price.csv", route="electricity/retail-sales", data="price
 
 # The same, keeping the file in the tidy shape (use the same setting every run):
 eia.update_csv("retail_tidy.csv", route="electricity/retail-sales", data="price",
-               tidy=True)
+               frequency="monthly", tidy=True)
 ```
 
 `update_csv` upserts on the row key (`period` plus the facet columns; in the
@@ -78,7 +91,18 @@ covers, and leaves the file untouched when nothing changed. The update is
 wrapkit's `update_frame`, so the file is sorted by the key and has the same
 bytes on every run; a file of the other shape raises
 `wrapkit.incremental.SchemaChangeError` instead of mixing rows.
-`new_observations(existing, ...)` returns the same delta in memory.
+`new_observations(existing, ...)` returns the same delta in memory; for a CSV,
+pass its path, as a plain `pd.read_csv` changes codes such as `01`.
+
+A status flag (`dataFlagId`), a unit that is no facet and a description do not
+identify an observation: when one of them changes, the fetched row replaces the
+stored one.
+
+Pass the same `frequency` on every run. Without it EIA answers with the
+dataset's default, not the file's, and rows of another frequency than the file's
+raise `ValueError`. A file with a single date for each series does not show its
+frequency, so there the wrong one is not noticed; nor does a tidy file show
+whether its hours are UTC or local (`local-hourly`).
 
 ## Request limits
 

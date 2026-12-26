@@ -2,6 +2,7 @@
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import logging  # For the warning about text in the tidy shape
 import re  # For recognising facet label columns
 from typing import TYPE_CHECKING, Any  # For type hints
 
@@ -16,10 +17,18 @@ from wrapkit.frames import (  # Shared tidy-shape helpers.
 if TYPE_CHECKING:
     # Imported only for type checking to keep the runtime import graph small;
     # these names are used purely in annotations.
-    from collections.abc import Mapping, Sequence  # For argument types
+    from collections.abc import (  # For argument types
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
     import polars as pl  # For the polars return type
+
+# Below the package logger, whose handlers therefore get its records.
+_log = logging.getLogger(__name__)
 
 
 def _routes_frame(meta: Mapping[str, Any]) -> pd.DataFrame:
@@ -127,13 +136,75 @@ def _parse_period_series(period: pd.Series) -> pd.Series:
     return out
 
 
+# What EIA writes instead of a figure that is not available, withheld, not
+# applicable, too small, too uncertain or not meaningful (in lower case).
+_NO_FIGURE = frozenset(
+    {
+        *("", "-", "--", "---", ".", "*", "(s)", "s", "w", "q", "nm"),
+        *("na", "n/a", "nan", "null", "none"),
+        *("not available", "not applicable", "not meaningful", "withheld"),
+    }
+)
+
+
+def _is_text_column(frame: pd.DataFrame, col: str) -> bool:
+    """
+    This function tells whether a value column holds text, such as a date, a county or a company.
+
+    EIA sends every cell as a string, and its metadata do not say which value
+    columns are numbers. A column with a unit is one: it has a
+    ``<column>-units`` companion, or it is the column ``value`` of a route with
+    one unit column. Any other column (a latitude, a county, an operating
+    date) is text if one of its cells is neither a number nor one of the marks
+    that EIA writes for a missing figure.
+
+    Args:
+        frame (pd.DataFrame): All rows of an answer, or of a stored file.
+        col (str): A value column of ``frame``.
+
+    Returns:
+        bool: ``True`` for a column of text.
+    """
+    if col == "value" or f"{col}{_UNITS_SUFFIX}" in frame.columns:
+        return False
+    cells = frame[col]
+    words = cells[cells.notna() & pd.to_numeric(cells, errors="coerce").isna()]
+    return not words.astype(str).str.strip().str.lower().isin(_NO_FIGURE).all()
+
+
+def _number_columns(
+    fresh: pd.DataFrame, columns: Iterable[str], stored: pd.DataFrame | None = None
+) -> list[str]:
+    """
+    This function lists the value columns that hold numbers, in the fetched and the stored rows.
+
+    Args:
+        fresh (pd.DataFrame): The fetched rows.
+        columns (Iterable[str]): The value columns.
+        stored (pd.DataFrame | None): The stored rows, as text.
+
+    Returns:
+        list[str]: The columns whose stored text can be read as numbers without
+        losing any of it.
+    """
+    return [
+        col
+        for col in columns
+        if col in fresh.columns
+        and pd.api.types.is_numeric_dtype(fresh[col])
+        and (stored is None or col not in stored or not _is_text_column(stored, col))
+    ]
+
+
 def _rows_to_frame(rows: list[dict[str, Any]], columns: list[str]) -> pd.DataFrame:
     """
     This function assembles the tidy DataFrame from accumulated rows (shared by both clients).
 
     Coerces the requested value columns to numbers (the API returns them as
-    strings) and inserts a parsed ``date`` column ahead of the raw ``period``. An
-    empty result yields an empty frame.
+    strings) and inserts a parsed ``date`` column ahead of the raw ``period``. A
+    column of text keeps its cells as sent; which columns those are is decided
+    on all pages together (see :func:`_is_text_column`). An empty result yields
+    an empty frame.
 
     Args:
         rows (list[dict[str, Any]]): Accumulated raw row dictionaries.
@@ -148,7 +219,7 @@ def _rows_to_frame(rows: list[dict[str, Any]], columns: list[str]) -> pd.DataFra
     # Value cells arrive as strings; coerce the requested measures to numbers
     # (leaving their "<col>-units" companions as text).
     for col in columns:
-        if col in frame.columns:
+        if col in frame.columns and not _is_text_column(frame, col):
             frame[col] = pd.to_numeric(frame[col], errors="coerce")
     # Add a parsed calendar date ahead of the API's native period label.
     if "period" in frame.columns:
@@ -168,7 +239,8 @@ _LABEL_COLUMN = re.compile(r"(description|name)$", re.IGNORECASE)
 # A unit column shared by every measure of a row: ``units`` on some routes,
 # ``unit`` or ``Unit`` on others. Where ``unit`` is a facet (the ``international``
 # routes) the API adds its label (``unitName``) and one observation can come in
-# several units.
+# several units. A facet ``unit`` without a label is no unit of measurement but
+# the code of a generating unit (the generator inventory).
 _LONE_UNIT = re.compile(r"units?", re.IGNORECASE)
 _UNIT_LABEL = re.compile(r"units?[-_]?(name|description)", re.IGNORECASE)
 _UNIT_DIMENSION = "unit_id"
@@ -202,7 +274,9 @@ def _unit_columns(
     return unit, next((c for c in names if _UNIT_LABEL.fullmatch(c)), None)
 
 
-def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str]:
+def _dimension_map(
+    frame: pd.DataFrame, columns: Sequence[str], facets: Collection[str] = ()
+) -> dict[str, str]:
     """
     This function maps a raw frame's facet columns to their tidy dimension names.
 
@@ -212,12 +286,13 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
     becomes ``<id>_name``, so ``stateid, stateDescription`` maps to
     ``stateid, stateid_name``. A label with no id in front of it is kept as a
     dimension in its own right. A shared unit column is a dimension
-    (``unit_id``) only where it has a label, since it is then a facet and the
-    same observation can appear in several units.
+    (``unit_id``) only where it is a facet: the metadata say so, or it has a
+    label. The same observation can then appear in several units.
 
     Args:
         frame (pd.DataFrame): The default-shape frame from :meth:`EIA.get_data`.
         columns (Sequence[str]): The requested value-column ids.
+        facets (Collection[str]): The facet ids of the route's metadata.
 
     Returns:
         dict[str, str]: Raw column name -> tidy dimension name, in column order.
@@ -230,7 +305,7 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
         if col in skip or col.endswith(_UNITS_SUFFIX):
             continue
         if col == unit:
-            if unit_label is not None:
+            if unit_label is not None or unit in facets:
                 mapping[col] = _UNIT_DIMENSION
             last_id = None
             continue
@@ -243,7 +318,9 @@ def _dimension_map(frame: pd.DataFrame, columns: Sequence[str]) -> dict[str, str
     return mapping
 
 
-def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
+def _to_tidy(
+    frame: pd.DataFrame, columns: Sequence[str], facets: Collection[str] = ()
+) -> pd.DataFrame:
     """
     This function reshapes a default :meth:`EIA.get_data` frame into the shared tidy shape.
 
@@ -253,23 +330,35 @@ def _to_tidy(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     ``variable`` column, its number into ``value`` and its unit from the paired
     ``<measure>-units`` column (or the route's one ``units`` or ``unit`` column,
     by its label where it has one) into ``unit``. The raw ``period`` label is dropped; ``date`` is its parsed period start.
+    ``value`` holds numbers only: the rows of a measure that is text have none,
+    and a warning names such measures.
 
     Args:
         frame (pd.DataFrame): The default-shape frame from :meth:`EIA.get_data`.
         columns (Sequence[str]): The requested value-column ids.
+        facets (Collection[str]): The facet ids of the route's metadata.
 
     Returns:
         pd.DataFrame: Columns ``date``, the dimension columns, ``variable``,
         ``value`` (float64) and ``unit`` (string, ``<NA>`` when absent), sorted
         by the dimensions then ``date`` with a fresh index.
     """
-    dims = _dimension_map(frame, columns)
+    dims = _dimension_map(frame, columns, facets)
     dim_cols = [*dims.values(), "variable"]
     measures = [c for c in columns if c in frame.columns]
     if frame.empty or not measures:
         # Nothing to melt: return the empty tidy shape with its dtypes.
         return empty_tidy(dim_cols)
     lone_unit, unit_label = _unit_columns(frame, columns)
+    if unit_label is None and lone_unit in facets:
+        # The code of a generating unit: it says nothing about a latitude.
+        lone_unit = None
+    if text := [m for m in measures if _is_text_column(frame, m)]:
+        _log.warning(
+            "The tidy shape holds numbers only, so the rows of %s have no value; "
+            "leave out tidy to get the text",
+            ", ".join(text),
+        )
     dates = (
         frame["date"]
         if "date" in frame.columns
@@ -309,7 +398,12 @@ def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
 
 
 def _finish(
-    frame: pd.DataFrame, columns: Sequence[str], *, tidy: bool, as_polars: bool
+    frame: pd.DataFrame,
+    columns: Sequence[str],
+    facets: Collection[str],
+    *,
+    tidy: bool,
+    as_polars: bool,
 ) -> pd.DataFrame | pl.DataFrame:
     """
     This function applies the opt-in output options to a default-shape result.
@@ -319,6 +413,7 @@ def _finish(
     Args:
         frame (pd.DataFrame): The default-shape result.
         columns (Sequence[str]): The requested value-column ids.
+        facets (Collection[str]): The facet ids of the route's metadata.
         tidy (bool): Reshape into the tidy long shape (see :func:`_to_tidy`).
         as_polars (bool): Return a polars DataFrame instead of pandas.
 
@@ -326,5 +421,5 @@ def _finish(
         pd.DataFrame | pl.DataFrame: The result in the requested shape/library.
     """
     if tidy:
-        frame = _to_tidy(frame, columns)
+        frame = _to_tidy(frame, columns, facets)
     return _as_polars(frame) if as_polars else frame

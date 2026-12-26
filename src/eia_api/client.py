@@ -50,6 +50,7 @@ Example:
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import json  # For recognising an answer that is no JSON
 import os  # For the EIA_API_KEY environment variable
 from pathlib import Path  # For the output file paths
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload  # For type hints
@@ -72,14 +73,27 @@ from eia_api.frames import (
     _TIDY_VALUE_COLUMNS,  # For the tidy value columns
     _data_columns_frame,  # For the value-column listing
     _finish,  # For the opt-in output options
+    _number_columns,  # For leaving stored text as text
     _parse_period_series,  # For parsing period labels
     _routes_frame,  # For the child-route listing
     _rows_to_frame,  # For turning rows into a DataFrame
 )
-from eia_api.incremental import _has_content  # For spotting an empty stored CSV
+from eia_api.incremental import (
+    _check_frequency,  # For refusing rows of another frequency
+    _has_content,  # For spotting an empty stored CSV
+    _identity,  # For the columns that identify an observation
+    _replacing,  # For replacing a stored CSV whole
+    _superseded,  # For the stored rows that a fresh row replaces
+    _without_unit_code,  # For tidy files stored without the unit code
+)
 from eia_api.query import (
     _encode_data_params,  # For encoding the data parameters
+    _facet_ids,  # For the facets that the metadata list
+    _facet_lists,  # For listing the facet filters once per query
+    _listed_ids,  # For the frequencies that the metadata list
     _norm_route,  # For canonical route paths
+    _period_bound,  # For the start and end of a query
+    _refuse_reversed,  # For a start after the end
     _total_sort,  # For the stable sort keys
 )
 
@@ -91,6 +105,7 @@ if TYPE_CHECKING:
 
     # polars is an optional extra, imported lazily at runtime (``_as_polars``).
     import polars as pl  # For the polars return type
+    from wrapkit.incremental import UpdateResult  # For the outcome of an update
     from wrapkit.log import RedactFilter  # For the key redaction filter type
 
 
@@ -270,6 +285,11 @@ class _EIABase:
         """
         This method returns an answer's ``response`` object, or raises for an error.
 
+        An error page (HTML instead of JSON) is reported by its HTTP status.
+        Errors are raised outside the ``except`` blocks, so that the original
+        one, which quotes the URL or the page and so perhaps the key, is not
+        chained to them.
+
         Args:
             resp (requests.Response | httpx.Response): The answer.
             label (str): The endpoint.
@@ -280,8 +300,12 @@ class _EIABase:
         Raises:
             RuntimeError: If the API returns an ``error`` field.
         """
-        del label
-        payload = resp.json()
+        error: Exception | None = None
+        payload: Any = None
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            error = self._not_json(exc, resp, label)
         # EIA signals a bad key, unknown route, etc. with a top-level "error"
         # (often alongside a 200/403), so surface that before raise_for_status.
         if isinstance(payload, dict) and payload.get("error"):
@@ -292,9 +316,36 @@ class _EIABase:
         except (requests.RequestException, httpx.HTTPError) as exc:
             # The message quotes the URL, key included; mask it.
             error = _redacted(exc, self._redact)
-            raise error from None
+        if error is not None:
+            raise error
         response: dict[str, Any] = payload["response"]
         return response
+
+    def _not_json(
+        self, exc: ValueError, resp: requests.Response | httpx.Response, label: str
+    ) -> Exception:
+        """
+        This method says which answer was no JSON, in an error of the same type.
+
+        Args:
+            exc (ValueError): What the JSON parser raised.
+            resp (requests.Response | httpx.Response): The answer.
+            label (str): The endpoint.
+
+        Returns:
+            Exception: A JSON error that names the status and the content type,
+            without the key.
+        """
+        kind = resp.headers.get("Content-Type") or "an unknown content type"
+        msg = self._redact.redact(
+            f"EIA answered {label or 'the top level'} with HTTP {resp.status_code} "
+            f"and {kind} instead of JSON"
+        )
+        # The page is left out: it may quote the key. Bytes that are no text at
+        # all raise another ValueError.
+        known = (json.JSONDecodeError, requests.exceptions.JSONDecodeError)
+        error = type(exc) if isinstance(exc, known) else json.JSONDecodeError
+        return error(msg, "", 0)
 
 
 class EIA(_EIABase, BaseClient):
@@ -333,10 +384,12 @@ class EIA(_EIABase, BaseClient):
     manager, or call :meth:`close`, to close a session it created.
     """
 
-    # The pair of column families that are *not* part of a row's identity: the
+    # The pair of column families that are *not* part of a row's key: the
     # requested value columns and their paired "<column>-units" strings. Every
     # other column (the period plus the facet columns) forms the natural key used
-    # by the incremental helpers to decide which rows are new or revised.
+    # by the incremental helpers to decide which rows are new or revised. Of
+    # these, a flag, a unit that is no facet and a description only describe the
+    # row (see incremental._identity).
     _UNITS_SUFFIX: ClassVar[str] = "-units"
 
     # Bound just after :class:`AsyncEIA` is defined (below), so the async client
@@ -444,6 +497,9 @@ class EIA(_EIABase, BaseClient):
         """
         This method builds the base parameter list, injecting the (validated) API key.
 
+        A client that replays a snapshot needs no key; wrapkit then gives a
+        stand-in, which is never sent.
+
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
                 append after the ``api_key`` pair.
@@ -454,14 +510,14 @@ class EIA(_EIABase, BaseClient):
         Raises:
             ValueError: If no API key was configured.
         """
-        if not self.api_key:
+        if not self.api_key and not self._replaying:
             msg = (
                 "No EIA API key configured. Pass api_key=... or set the "
                 f"{_ENV_KEY} environment variable. Register for a free key at "
                 "https://www.eia.gov/opendata/."
             )
             raise ValueError(msg)
-        return [("api_key", self.api_key), *extra]
+        return [("api_key", self.api_key or self._require_key()), *extra]
 
     # ------------------------------------------------------------------ #
     # Metadata / browsing
@@ -706,13 +762,18 @@ class EIA(_EIABase, BaseClient):
                 ``None`` (default) requests every value column the dataset has.
             facets (Mapping[str, str | Iterable[str]] | None): Facet filters as a
                 mapping of facet id to one value or several, e.g.
-                ``{"stateid": "CO", "sectorid": ["RES", "COM"]}``. ``None`` applies
-                no filter (see :meth:`facets`, :meth:`facet_values`).
+                ``{"stateid": "CO", "sectorid": ["RES", "COM"]}``. Several
+                values may also be a set, an array, a column or a generator.
+                ``None`` applies no filter (see :meth:`facets`,
+                :meth:`facet_values`).
             frequency (str | None): Periodicity to request (e.g. ``"monthly"``,
                 ``"annual"``); ``None`` uses the dataset default (see
                 :meth:`frequencies`).
             start (str | None): Inclusive lower period bound in the dataset's
                 period format (e.g. ``"2015"``, ``"2015-01"``, ``"2015-01-01"``).
+                Another spelling with one reading, such as ``"31/01/2015"`` or a
+                date object, is rewritten; one with two, such as
+                ``"01/02/2015"``, is refused.
             end (str | None): Inclusive upper period bound, same formats.
             sort (Sequence[tuple[str, str]] | None): Sort keys as
                 ``(column, direction)`` pairs with direction ``"asc"`` or
@@ -739,16 +800,23 @@ class EIA(_EIABase, BaseClient):
             pd.DataFrame | pl.DataFrame: By default the result as returned by
             the API: columns ``date`` then ``period``, the facet columns, and
             each requested value column with its paired ``<column>-units``
-            column (exact set as returned by the API). Empty when the query
+            column (exact set as returned by the API). A value column of
+            figures is numeric, and its cells without a figure (``NA``, ``W``,
+            ``--``, ``(s)``) are missing. One of text, such as ``county`` or
+            ``operating-year-month``, is as sent. Empty when the query
             matches nothing. ``tidy`` and ``as_polars`` change the shape and
             the library as described above.
 
         Raises:
-            ValueError: If ``length`` is not positive.
+            ValueError: If ``length`` is not positive, a facet has no values, or
+                ``start`` or ``end`` is not a period or has two readings.
         """
         if length <= 0:
             msg = f"length must be a positive integer, got {length}."
             raise ValueError(msg)
+        start, end = _period_bound(start, "start"), _period_bound(end, "end")
+        # Listed once: a generator would be empty on the second page.
+        facets = _facet_lists(facets)
 
         route = self._normalize_route(route)
         columns = self._resolve_data(route, data)
@@ -771,7 +839,11 @@ class EIA(_EIABase, BaseClient):
             max_rows=max_rows,
         )
         return _finish(
-            self._to_frame(rows, columns), columns, tidy=tidy, as_polars=as_polars
+            self._to_frame(rows, columns),
+            columns,
+            _facet_ids(self.metadata(route)),
+            tidy=tidy,
+            as_polars=as_polars,
         )
 
     def _paginate(
@@ -900,8 +972,8 @@ class EIA(_EIABase, BaseClient):
         This method assembles the tidy DataFrame from accumulated rows.
 
         Coerces the requested value columns to numbers (the API returns them as
-        strings) and inserts a parsed ``date`` column ahead of the raw
-        ``period``. An empty result yields an empty frame.
+        strings), except those of text, and inserts a parsed ``date`` column
+        ahead of the raw ``period``. An empty result yields an empty frame.
 
         Args:
             rows (list[dict[str, Any]]): Accumulated raw row dictionaries.
@@ -915,6 +987,23 @@ class EIA(_EIABase, BaseClient):
     # ------------------------------------------------------------------ #
     # Export
     # ------------------------------------------------------------------ #
+    def _rows_to_write(self, kwargs: Mapping[str, Any]) -> pd.DataFrame:
+        """
+        This method fetches the rows of a file writer.
+
+        A ``start`` after the ``end`` is refused first: it gives no rows, and
+        an empty file would take the place of a good one.
+
+        Args:
+            kwargs (Mapping[str, Any]): The arguments for :meth:`get_data`.
+
+        Returns:
+            pd.DataFrame: The rows.
+        """
+        _refuse_reversed(kwargs.get("start"), kwargs.get("end"))
+        frame: pd.DataFrame = self.get_data(**kwargs)
+        return frame
+
     def to_csv(self, path: str | Path, **kwargs: Any) -> Path:
         """
         This method fetches data and writes it to a CSV file in one step.
@@ -930,7 +1019,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "csv")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -952,7 +1041,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs).copy()
+        frame = self._rows_to_write(kwargs).copy()
         path = Path(path)
         # Excel renders a datetime cell with a time component; convert the parsed
         # dates to plain ``date`` objects so Excel shows just the day.
@@ -980,7 +1069,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "parquet")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -999,7 +1088,7 @@ class EIA(_EIABase, BaseClient):
         Returns:
             Path: The path that was written.
         """
-        frame = self.get_data(**kwargs)
+        frame = self._rows_to_write(kwargs)
         path = write_frame(frame, path, "json")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
@@ -1088,9 +1177,13 @@ class EIA(_EIABase, BaseClient):
 
         Given what has already been pulled (an in-memory long DataFrame or a path
         to a long CSV), this fetches the latest data and returns only the rows not
-        already held: newer periods for tracked facet combinations and every row
-        of combinations never extracted. With ``include_revisions`` (the default)
-        it also returns values EIA has since revised.
+        already held: newer periods for tracked facet combinations, every row of
+        combinations never extracted, and the rows with a figure in a value column
+        that the stored data do not have. (Stored data that hold none of the
+        route's value columns, such as keys alone, are compared by their keys.)
+        With ``include_revisions`` (the default) it also returns values EIA has
+        since revised. Rows of another frequency than the stored ones are refused,
+        as in :meth:`update_csv`.
 
         This is the file-free building block behind :meth:`update_csv`; reach for
         it when the delta should be returned in memory to append to a custom store
@@ -1099,7 +1192,9 @@ class EIA(_EIABase, BaseClient):
 
         Args:
             existing (pd.DataFrame | str | Path): The prior extract, as a long
-                DataFrame or a path to a long CSV.
+                DataFrame or a path to a long CSV. The path is the safer choice:
+                a plain ``pd.read_csv`` turns codes such as ``01`` into numbers
+                and the text ``NA`` into a missing value.
             route (str): Dataset route path.
             data (str | Iterable[str] | None): Value column(s) to fetch (see
                 :meth:`get_data`).
@@ -1121,24 +1216,72 @@ class EIA(_EIABase, BaseClient):
             # columns to compare on either.
             _log.info("%s: no rows fetched", route)
             return fresh
-        key_cols, compare_cols, label_cols = self._row_key(
-            fresh, value_cols, tidy=bool(kwargs.get("tidy"))
-        )
+        tidy = bool(kwargs.get("tidy"))
         # Only the numeric values are parsed back; labels stay text.
-        existing_frame = read_existing(
-            existing, fresh, compare_cols, text_cols=["period"]
+        numbers = _number_columns(fresh, ["value"] if tidy else value_cols)
+        stored = read_existing(existing, fresh, numbers, text_cols=["period"])
+        if tidy:
+            fresh = _without_unit_code(fresh, stored)
+        key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
+        facet_ids = _facet_ids(self.metadata(route))
+        identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
+        self._refuse_other_frequency(
+            stored, fresh, identity, route, kwargs, "The stored data"
         )
-        new = select_new(
-            fresh,
-            existing_frame,
-            key_cols,
-            [*compare_cols, *label_cols],
-            include_revisions=include_revisions,
+        # A measure that was added to the query is missing from every stored
+        # row. (Stored rows without any of the route's measures, such as keys
+        # alone or figures under a name of the caller's own, show no such gap:
+        # only new keys count.)
+        added: list[str] = []
+        if {*compare_cols, *self.data_columns(route)["id"]} & set(stored.columns):
+            added = [c for c in compare_cols if c not in stored.columns]
+        prior = stored.assign(**dict.fromkeys(added, float("nan")))
+        probe = fresh.assign(_row=range(len(fresh)))
+        for col in (*key_cols, *label_cols):
+            # pandas reads the text "NA", EIA's name for some areas, as missing.
+            if col in prior.columns and not (prior[col] == "NA").any():
+                probe[col] = probe[col].mask(probe[col] == "NA")
+        # Without revisions, a stored observation counts as held whatever its
+        # flag or unit, and only a figure in an added measure is new.
+        picked = select_new(
+            probe,
+            prior,
+            key_cols if include_revisions else identity,
+            [*compare_cols, *label_cols] if include_revisions else added,
         )
+        new = fresh.iloc[picked["_row"].tolist()].reset_index(drop=True)
         _log.info(
             "%s: %d new/revised rows versus the existing extract", route, len(new)
         )
         return new
+
+    def _refuse_other_frequency(
+        self,
+        stored: pd.DataFrame,
+        fresh: pd.DataFrame,
+        identity: list[str],
+        route: str,
+        kwargs: Mapping[str, Any],
+        holder: str,
+    ) -> None:
+        """
+        This method refuses fetched rows of another frequency than the stored ones.
+
+        See :func:`eia_api.incremental._check_frequency`. A query without a
+        ``frequency`` gets the default that the route's metadata name.
+
+        Args:
+            stored (pd.DataFrame): The stored rows.
+            fresh (pd.DataFrame): The fetched rows.
+            identity (list[str]): The columns that identify an observation.
+            route (str): Dataset route path.
+            kwargs (Mapping[str, Any]): The arguments for :meth:`get_data`.
+            holder (str): What holds the stored rows, for the message.
+        """
+        meta = self.metadata(route)
+        asked = kwargs.get("frequency") or meta.get("defaultFrequency")
+        offered = _listed_ids(meta, "frequency")
+        _check_frequency(stored, fresh, identity, asked, offered, holder)
 
     def update_csv(
         self,
@@ -1163,6 +1306,17 @@ class EIA(_EIABase, BaseClient):
         and has the same bytes on every run. Use the same ``tidy`` setting on
         every run: a stored file of another shape raises
         ``wrapkit.incremental.SchemaChangeError``.
+
+        A status flag (``dataFlagId``), a unit that is no facet of the route and
+        a description are not part of an observation's identity: when one of
+        them changes, the fetched row takes the place of the stored one. A file
+        that holds both, written by version 0.8.0 or earlier, loses the older
+        row when an update covers the period.
+
+        Use the same ``frequency`` on every run too. Leaving it out means the
+        dataset's default, not the file's: weekly means would replace the
+        Friday prices of a daily file. Such an update raises ``ValueError`` and
+        leaves the file alone.
 
         Args:
             path (str | Path): Long-format CSV to create or update in place.
@@ -1197,10 +1351,26 @@ class EIA(_EIABase, BaseClient):
             # file as a first run.
             path.write_bytes(b"")
 
+        # The stored rows as text.
+        stored = read_existing(path, fresh, text_cols=["period"])
+        in_columns = _without_unit_code(fresh, stored) if tidy else fresh
+        recoded = len(in_columns.columns) < len(fresh.columns)
+        fresh = in_columns
         key_cols, compare_cols, label_cols = self._row_key(fresh, value_cols, tidy=tidy)
+        if recoded:
+            # Such a file has the code as the unit of measures without one.
+            label_cols.append("unit")
+            _log.warning(
+                "%s was written without the unit codes (unit_id); it goes on without "
+                "them. Fetch it again into a new file to have them",
+                path,
+            )
+        facet_ids = _facet_ids(self.metadata(route))
+        identity = _identity(fresh, key_cols, facet_ids, tidy=tidy)
+        self._refuse_other_frequency(stored, fresh, identity, route, kwargs, str(path))
         # wrapkit's update_frame reads the stored rows (parsing only the
-        # numeric values back; labels and ``period`` stay text), picks the new
-        # and revised rows, upserts them (the fresh row wins wherever a key
+        # numeric values back; text, labels and ``period`` stay text), picks the
+        # new and revised rows, upserts them (the fresh row wins wherever a key
         # collides, stored history absent from ``fresh`` is kept) and writes
         # the file with the same bytes on every run. The default shape sorts
         # by its key (period first); the tidy shape by its dimensions, then
@@ -1208,15 +1378,43 @@ class EIA(_EIABase, BaseClient):
         sort_cols = (
             [*(c for c in key_cols if c != "date"), "date"] if tidy else key_cols
         )
-        result = update_frame(
-            path,
-            fresh,
-            key_cols,
-            sort_cols,
-            value_cols=[*compare_cols, *label_cols],
-            number_cols=compare_cols,
-            text_cols=["period"],
-        )
+
+        def update(target: Path) -> UpdateResult:
+            """
+            This function merges the fetched rows into a file.
+
+            Args:
+                target (Path): The stored file, or the draft of its replacement.
+
+            Returns:
+                UpdateResult: What wrapkit's ``update_frame`` reports.
+            """
+            return update_frame(
+                target,
+                fresh,
+                key_cols,
+                sort_cols,
+                value_cols=[*compare_cols, *label_cols],
+                number_cols=_number_columns(fresh, compare_cols, stored),
+                text_cols=["period"],
+            )
+
+        replaced = _superseded(stored, fresh, key_cols, identity)
+        if replaced.any():
+            # update_frame would add the fetched rows beside these.
+            with _replacing(path) as draft:
+                stored[~replaced].to_csv(
+                    draft, index=False, lineterminator="\n", encoding="utf-8"
+                )
+                result = update(draft)
+            _log.info(
+                "Replaced %d stored rows of %s whose flag, unit or description changed",
+                int(replaced.sum()),
+                path,
+            )
+        else:
+            result = update(path)
+        self._log_repeated(path, stored[~replaced], key_cols, identity)
         if result.created:
             _log.info("Created %s with %d rows", path, result.rows)
         elif not result.written:
@@ -1229,6 +1427,32 @@ class EIA(_EIABase, BaseClient):
                 result.rows,
             )
         return result.changes
+
+    @staticmethod
+    def _log_repeated(
+        path: Path, kept: pd.DataFrame, key_cols: list[str], identity: list[str]
+    ) -> None:
+        """
+        This method warns of observations that a file still holds more than once.
+
+        Args:
+            path (Path): The stored file.
+            kept (pd.DataFrame): The stored rows that the update did not cover
+                or that it left as they were.
+            key_cols (list[str]): The columns of the row key.
+            identity (list[str]): Those that identify an observation.
+        """
+        if identity == key_cols or not set(identity) <= set(kept.columns):
+            return
+        repeated = int(kept.duplicated(identity).sum())
+        if repeated:
+            _log.warning(
+                "%s holds %d rows of an observation that it also holds with another "
+                "flag, unit or description; an update that covers their periods (run "
+                "it without start) keeps the current row of each",
+                path,
+                repeated,
+            )
 
 
 class AsyncEIA(_EIABase, AsyncBaseClient):
@@ -1299,6 +1523,9 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         """
         This method builds the base parameter list, injecting the (validated) API key.
 
+        A client that replays a snapshot needs no key; wrapkit then gives a
+        stand-in, which is never sent.
+
         Args:
             extra (Iterable[tuple[str, str]]): Additional (name, value) pairs to
                 append after the ``api_key`` pair.
@@ -1309,14 +1536,14 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
         Raises:
             ValueError: If no API key was configured.
         """
-        if not self.api_key:
+        if not self.api_key and not self._replaying:
             msg = (
                 "No EIA API key configured. Pass api_key=... or set the "
                 f"{_ENV_KEY} environment variable. Register for a free key at "
                 "https://www.eia.gov/opendata/."
             )
             raise ValueError(msg)
-        return [("api_key", self.api_key), *extra]
+        return [("api_key", self.api_key or self._require_key()), *extra]
 
     async def _request(
         self, endpoint: str, params: Sequence[tuple[str, str]]
@@ -1546,11 +1773,15 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
             sync client for the same arguments.
 
         Raises:
-            ValueError: If ``length`` is not positive.
+            ValueError: If ``length`` is not positive, a facet has no values, or
+                ``start`` or ``end`` is not a period or has two readings.
         """
         if length <= 0:
             msg = f"length must be a positive integer, got {length}."
             raise ValueError(msg)
+        start, end = _period_bound(start, "start"), _period_bound(end, "end")
+        # Listed once: a generator would be empty on the second page.
+        facets = _facet_lists(facets)
 
         route = _norm_route(route)
         columns = await self._resolve_data(route, data)
@@ -1594,7 +1825,11 @@ class AsyncEIA(_EIABase, AsyncBaseClient):
                 break
         _log.info("Fetched %d rows from %s in %d page(s)", len(rows), route, pages)
         return _finish(
-            _rows_to_frame(rows, columns), columns, tidy=tidy, as_polars=as_polars
+            _rows_to_frame(rows, columns),
+            columns,
+            _facet_ids(await self.metadata(route)),
+            tidy=tidy,
+            as_polars=as_polars,
         )
 
 

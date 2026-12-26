@@ -194,7 +194,8 @@ class _Cli:
 
         Args:
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters, e.g.
                 ``'{"stateid": "CO"}'`` on the command line.
             frequency (str | None): Requested periodicity.
@@ -204,8 +205,9 @@ class _Cli:
             length (int): Page size per request (capped at 5000).
             max_rows (int | None): Stop after this many rows.
             out (str | None): If given, write to this path instead of printing.
-                The extension selects the format: ``.xlsx``/``.xls`` Excel,
-                ``.parquet`` Parquet, ``.json`` JSON, anything else CSV.
+                The extension selects the format: ``.xlsx`` Excel,
+                ``.parquet`` Parquet, ``.json`` JSON, anything else CSV (the
+                old ``.xls`` format is refused).
             tidy (bool): Write/print the tidy long shape (``date``, dimensions,
                 ``variable``, ``value``, ``unit``) instead of the default one.
 
@@ -271,7 +273,8 @@ class _Cli:
         Args:
             path (str): Destination CSV path.
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters.
             frequency (str | None): Requested periodicity.
             start (str | None): Inclusive lower period bound.
@@ -316,7 +319,8 @@ class _Cli:
         Args:
             path (str): Destination ``.xlsx`` path.
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters.
             frequency (str | None): Requested periodicity.
             start (str | None): Inclusive lower period bound.
@@ -361,7 +365,8 @@ class _Cli:
         Args:
             path (str): Destination ``.parquet`` path.
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters.
             frequency (str | None): Requested periodicity.
             start (str | None): Inclusive lower period bound.
@@ -406,7 +411,8 @@ class _Cli:
         Args:
             path (str): Destination ``.json`` path.
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters.
             frequency (str | None): Requested periodicity.
             start (str | None): Inclusive lower period bound.
@@ -450,7 +456,8 @@ class _Cli:
         Args:
             path (str): Long-format CSV to create or update.
             route (str): Dataset route path.
-            data (str | list[str] | None): Value column(s); omit for all.
+            data (str | list[str] | None): Value column(s), separated by
+                commas; omit for all.
             facets (dict[str, str | list[str]] | None): Facet filters.
             frequency (str | None): Requested periodicity.
             start (str | None): Inclusive lower period bound.
@@ -480,13 +487,36 @@ class _Cli:
 _facets_literal = literal_keeping_codes
 
 
-#: CLI parameters that carry codes, and the parse function that keeps them.
-_CODE_PARSERS = {"facets": _facets_literal}
+def _column_names(value: str) -> str | list[str] | None:
+    """
+    This function parses ``--data``: one column name, or several separated by commas.
+
+    Fire reads ``price,sales`` as a Python tuple but gives up on
+    ``generation,gross-generation``, where the hyphen is a minus sign, and
+    passes it on as the name of a single column. Brackets and quotes around the
+    names, as in ``[price,sales]`` or ``["price", "sales"]``, are accepted.
+
+    Args:
+        value (str): The argument's raw command-line text.
+
+    Returns:
+        str | list[str] | None: The name, or the names if there are several;
+        ``None`` (all columns) for the word ``None``.
+    """
+    parts = value.strip("[](){} ").split(",")
+    names = [name for part in parts if (name := part.strip("\"' "))]
+    if names == ["None"]:
+        return None
+    return names if len(names) > 1 else "".join(names)
+
+
+#: CLI parameters that Fire would misread, and the parse function of each.
+_CODE_PARSERS = {"facets": _facets_literal, "data": _column_names}
 
 
 def _keep_codes_as_text() -> None:
     """
-    This function makes the CLI keep the leading zeros of facet codes.
+    This function makes the CLI keep the leading zeros of facet codes and the names of columns.
 
     Registers the parse functions in :data:`_CODE_PARSERS` with python-fire on
     every :class:`_Cli` command that takes such a parameter. Calling it again is

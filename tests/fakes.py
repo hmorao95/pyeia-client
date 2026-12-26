@@ -271,3 +271,99 @@ def _assert_tidy_dtypes(frame: pd.DataFrame, dims: list[str]) -> None:
         assert frame[col].dtype == "string", col
     assert frame["value"].dtype == "float64"
     assert frame["unit"].dtype == "string"
+
+
+class _Dataset:
+    """
+    This class is one dataset route of the synthetic API, whose answer a test can change.
+
+    Put in place of ``EIA._request``. ``rows`` are the rows of an answer without
+    a ``frequency``; ``by_frequency`` holds those of each named one.
+    """
+
+    def __init__(
+        self,
+        facets: list[str],
+        measures: tuple[str, ...] = (),
+        default_frequency: str | None = None,
+        frequencies: tuple[str, ...] = (),
+    ) -> None:
+        """This method sets the metadata; without ``measures`` the route has one ``value`` column."""
+        self.meta: dict[str, Any] = {
+            "facets": [{"id": f} for f in facets],
+            "data": {m: {"alias": m} for m in measures} or {"value": []},
+        }
+        if default_frequency is not None:
+            self.meta["defaultFrequency"] = default_frequency
+        if frequencies:
+            self.meta["frequency"] = [{"id": f} for f in frequencies]
+        self.rows: list[dict[str, Any]] = []
+        self.by_frequency: dict[str, list[dict[str, Any]]] = {}
+        self.queries: list[list[tuple[str, str]]] = []
+
+    def __call__(self, endpoint: str, params: list[tuple[str, str]]) -> dict[str, Any]:
+        """This method answers a metadata or a data request, a page at a time."""
+        if not endpoint.endswith("/data"):
+            return self.meta
+        self.queries.append(list(params))
+        asked = dict(params)
+        rows = self.by_frequency.get(asked.get("frequency", ""), self.rows)
+        first = int(asked["offset"])
+        page = rows[first : first + int(asked["length"])]
+        return {"total": str(len(rows)), "data": page}
+
+    async def later(
+        self, endpoint: str, params: list[tuple[str, str]]
+    ) -> dict[str, Any]:
+        """This method is the same for ``AsyncEIA._request``."""
+        return self(endpoint, params)
+
+
+def _international(
+    period: str, value: str | None, **changes: str | None
+) -> dict[str, Any]:
+    """This function returns a row as the ``international`` route sends it, with ``changes``."""
+    return {
+        "period": period,
+        "productId": "57",
+        "productName": "Crude oil including lease condensate",
+        "activityId": "1",
+        "activityName": "Production",
+        "countryRegionId": "AAA",
+        "countryRegionName": "Made-up country",
+        "countryRegionTypeId": "c",
+        "countryRegionTypeName": "Country",
+        "dataFlagId": None,
+        "dataFlagDescription": None,
+        "unitName": "thousand barrels per day",
+        "value": value,
+        "unit": "TBPD",
+        **changes,
+    }
+
+
+_INTERNATIONAL_FACETS = [
+    "productId",
+    "activityId",
+    "countryRegionId",
+    "countryRegionTypeId",
+    "dataFlagId",
+    "unit",
+]
+
+
+def _spot(period: str, value: str, **changes: str | None) -> dict[str, Any]:
+    """This function returns a row as the ``petroleum/pri/spt`` route sends it, with ``changes``."""
+    return {
+        "period": period,
+        "duoarea": "YCUOK",
+        "area-name": "NA",
+        "series": "RWTC",
+        "series-description": "Spot price (Dollars per Barrel)",
+        "value": value,
+        "units": "$/BBL",
+        **changes,
+    }
+
+
+_SPOT_FACETS = ["duoarea", "series"]

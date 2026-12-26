@@ -146,7 +146,8 @@ eia.to_csv(
 eia.to_excel("retail_price.xlsx", route="electricity/retail-sales", data="price")
 
 # Incremental update: only append periods newer than what's already saved
-# (and overwrite any values EIA has since revised).
+# (and overwrite any values EIA has since revised). Name the frequency, and keep
+# it the same on every run.
 eia.update_csv(
     "retail_price.csv",
     route="electricity/retail-sales",
@@ -166,9 +167,13 @@ What the arguments mean:
 - `facets` filters by dimension: a mapping of facet id to one value or a list of
   values (see `facets()` / `facet_values()`). Omit for no filter.
 - `frequency` picks the periodicity (see `frequencies()`), e.g. `"monthly"`,
-  `"annual"`, `"daily"`.
+  `"annual"`, `"daily"`. Leaving it out gives the dataset's default, which for
+  the spot prices is weekly.
 - `start` and `end` are inclusive period bounds in the dataset's own format
-  (`"2015"`, `"2015-01"`, `"2015-01-01"`).
+  (`"2015"`, `"2015-01"`, `"2015-Q1"`, `"2015-01-31"`). Another spelling with one
+  reading (`"31/01/2015"`, a `date` or `Timestamp`) is rewritten; one with two
+  readings (`"01/02/2015"`) raises `ValueError`. The file writers also refuse a
+  `start` after the `end`, which would leave an empty file.
 - `max_rows` caps how many rows are fetched; by default the whole result is
   paginated in.
 
@@ -176,6 +181,14 @@ The tidy frame has a parsed `date` column first, then the API's `period`, the
 facet columns, and each requested value column with its `<column>-units`
 companion. That default never changes; `tidy=True` and `as_polars=True` (below)
 are opt-in.
+
+Value columns of figures are numbers, and a cell without a figure (`NA`, `W`,
+`--`, `Q`, `(s)` or empty) is missing. EIA lists some columns of text among the
+value columns too, such as `county` and `operating-year-month` of the generator
+inventory; these are kept as sent. A column with a unit is always one of
+figures. A column without one (`latitude`, `county`) is text if any of the
+fetched cells, on all pages, is neither a number nor one of EIA's marks for a
+missing figure.
 
 ### Tidy output
 
@@ -188,7 +201,7 @@ Pass `tidy=True` to `get_data` (or any writer, `update_csv` or the CLI's
 | facet ids, e.g. `stateid`, `sectorid` | string | One column per facet, snake_case, codes |
 | `<facet>_name`, e.g. `stateid_name` | string | The facet's label, where the API sends one |
 | `variable` | string | The measure id (`price`, `sales`, ...) |
-| `value` | float64 | The number; non-numeric cells become NaN, rows kept |
+| `value` | float64 | The number; non-numeric cells become NaN, rows kept (a warning names the columns of text) |
 | `unit` | string | From the `<measure>-units` column, or the route's one `units` or `unit` column; `<NA>` when absent |
 
 Each requested measure becomes its own block of rows, so
@@ -197,7 +210,10 @@ dimensions, then `date`; the raw `period` is dropped.
 
 On the `international` routes the unit is itself a facet, and one observation can
 come in several units. There the code (`TJ`) is kept as a dimension, `unit_id`,
-and `unit` holds its label (`terajoules`).
+and `unit` holds its label (`terajoules`). In the generator inventory the facet
+`unit` is the code of a generating unit, which is no unit of measurement: it is
+a dimension, `unit_id`, too, and `unit` is `<NA>` for a column without a unit,
+such as `latitude`.
 
 ```python
 eia.get_data("electricity/retail-sales", data=["price", "sales"], tidy=True)
@@ -303,6 +319,9 @@ pyeia-client get-data electricity/retail-sales --data price --frequency monthly
 pyeia-client get-data electricity/retail-sales --data price \
     --facets '{"stateid": "CO", "sectorid": "RES"}' --start 2015-01
 
+# Several columns, separated by commas
+pyeia-client get-data electricity/facility-fuel --data generation,gross-generation
+
 # Extract to a file (format chosen by extension for get-data --out)
 pyeia-client get-data electricity/retail-sales --data price --out price.csv
 pyeia-client to-csv price.csv --route electricity/retail-sales --data price
@@ -334,7 +353,7 @@ this from the CLI.
 | `to-json` | `PATH` | `--route --data --facets --frequency --start --end --max-rows --tidy` |
 | `update-csv` | `PATH` | `--route --data --facets --frequency --start --end --tidy` |
 
-For `get-data`, `--out` picks the format by extension (`.xlsx`/`.xls` Excel,
+For `get-data`, `--out` picks the format by extension (`.xlsx` Excel,
 `.parquet` Parquet, `.json` JSON, otherwise CSV); without `--out` it prints a
 table. A bare output filename (no directory) is written into the `outputs/`
 folder; pass a path with a directory to write elsewhere.
@@ -344,10 +363,10 @@ folder; pass a path with a directory to write elsewhere.
 | Option | Values | Meaning |
 |---|---|---|
 | `--route` | e.g. `electricity/retail-sales` | Dataset path (browse to find it). A trailing `/data` is optional. |
-| `--data` | name or list of names | Value column(s) to return. Omit for all (see `data-columns`). |
+| `--data` | name, or names separated by commas, e.g. `price,sales` (in quotes if there are spaces) | Value column(s) to return. Omit for all (see `data-columns`). |
 | `--facets` | JSON mapping | Facet filters, e.g. `'{"stateid": "CO", "sectorid": ["RES", "COM"]}'`. Codes keep their leading zeros, quoted or not: `'{generatorid: 01}'` filters on `01`. |
-| `--frequency` | e.g. `monthly`, `annual`, `daily` | Periodicity (see `frequencies`). |
-| `--start`, `--end` | e.g. `2015`, `2015-01`, `2015-01-01` | Inclusive period bounds. |
+| `--frequency` | e.g. `monthly`, `annual`, `daily` | Periodicity (see `frequencies`). Omit for the dataset's default. |
+| `--start`, `--end` | e.g. `2015`, `2015-01`, `2015-01-31` | Inclusive period bounds, the year first. |
 | `--length` | int (≤ 5000) | Page size per request. Pagination is automatic. |
 | `--max-rows` | int | Stop after this many rows. |
 | `--tidy` | flag | Use the [tidy shape](https://github.com/hmorao95/pyeia-client#tidy-output) (`date`, dimensions, `variable`, `value`, `unit`). |
@@ -422,6 +441,18 @@ rewriting the whole file each run:
 - Later runs read what's already saved and upsert on the row key (the `period`
   plus the facet columns): they append new observations and overwrite any values
   EIA has since revised.
+- An observation is its period and its facets. A status flag (`dataFlagId`), a
+  unit that is no facet of the dataset and a description belong to it but do not
+  identify it: when one of them changes, the fetched row replaces the stored one.
+  (Where two rows of one answer differ in the unit alone, both are kept.) In the
+  tidy shape a new text in `unit` alone is no revision; the row takes it when its
+  figure changes.
+- Pass the same `frequency` on every run. Without it the dataset's default is
+  fetched, not the frequency of the file, and a week or a year can carry the date
+  of a day or a month. Rows of another frequency than the file's raise
+  `ValueError`, and the file is left as it was. A file with a single date for each
+  series does not show its frequency, so there the wrong one is not noticed; nor
+  does a tidy file show whether its hours are UTC or local (`local-hourly`).
 - If nothing changed, the file is left untouched and an empty frame is returned.
 - The update is wrapkit's `update_frame`: the file is sorted by the key and has
   the same bytes on every run.
@@ -447,18 +478,32 @@ print(f"added {len(new_rows)} observations")
 
 If you keep your data somewhere other than a CSV, `new_observations()` is the
 file-free building block. Give it what you already have (a long DataFrame or a
-long-CSV path) and it returns only the rows you are missing.
+long-CSV path) and it returns only the rows you are missing, including those with
+a figure in a value column that your data do not have yet. Data that hold none of
+the dataset's value columns, such as keys alone, are compared by period and facets.
 
 ```python
 have = my_store.load()  # any long DataFrame from a prior pull
-missing = eia.new_observations(have, route="electricity/retail-sales", data="price")
+missing = eia.new_observations(
+    have, route="electricity/retail-sales", data="price", frequency="monthly"
+)
 my_store.append(missing)
 
 # Strictly-new rows only (ignore EIA back-revisions):
 missing = eia.new_observations(
-    have, route="electricity/retail-sales", data="price", include_revisions=False
+    have,
+    route="electricity/retail-sales",
+    data="price",
+    frequency="monthly",
+    include_revisions=False,
 )
 ```
+
+For a CSV, pass its path rather than a frame. A plain `pd.read_csv` turns codes
+such as `01` into numbers and the text `NA`, EIA's name for some areas, into a
+missing value. The `NA` is allowed for in the comparison; to read a file with
+nothing changed, use
+`pd.read_csv(path, dtype={"plantid": str}, keep_default_na=False, na_values=[""])`.
 
 ## Logging
 
