@@ -55,7 +55,7 @@ def test_forms_of_eia_are_sent_as_they_are(value: str) -> None:
         (dt.date(2026, 1, 15), "2026-01-15"),
         (dt.datetime(2026, 1, 15, 3), "2026-01-15T03"),  # ruff: ignore[call-datetime-without-tzinfo] - EIA's hours have no zone
         (pd.Timestamp("2026-01-15"), "2026-01-15"),
-        (pd.Timestamp("2026-01-15 03:00", tz="US/Eastern"), "2026-01-15T08"),
+        (pd.Timestamp("2026-01-15 03:00", tz="America/New_York"), "2026-01-15T08"),
         (pd.Period("2026-01"), "2026-01"),
         (pd.Period("2026Q1"), "2026-Q1"),
         (np.datetime64("2026-01-15"), "2026-01-15"),
