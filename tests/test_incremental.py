@@ -514,9 +514,17 @@ def test_a_failed_replacement_leaves_the_file_alone(
         msg = "refused"
         raise PermissionError(msg)
 
-    for name in ("mkdir", "replace"):
+    move = Path.replace
+
+    def _refuse_last(self: Path, target: Path) -> Path:
+        # The last move only: wrapkit may move files too when it writes the draft.
+        if self.name == "part":
+            _refuse()
+        return move(self, target)
+
+    for name, refusal in (("mkdir", _refuse), ("replace", _refuse_last)):
         with monkeypatch.context() as patch:
-            patch.setattr(Path, name, _refuse)
+            patch.setattr(Path, name, refusal)
             with pytest.raises(PermissionError, match="refused"):
                 eia.update_csv(path, _ROUTE)
         assert path.read_bytes() == before
