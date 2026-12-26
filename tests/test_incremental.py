@@ -366,6 +366,75 @@ def test_ordinary_updates_go_on_without_a_frequency(
     assert len(_stored(path)) == len({*stored, *fetched})
 
 
+@pytest.mark.parametrize("tidy", [False, True])
+@pytest.mark.parametrize(
+    ("stored", "fetched", "offered"),
+    [
+        # A week that ends a day later because of a holiday.
+        (["2023-12-26", "2024-01-01"], ["2024-01-08"], ("weekly", "monthly")),
+        (
+            ["2023-12-05", "2023-12-12", "2023-12-19", "2023-12-26"],
+            ["2023-12-26", "2024-01-01"],
+            ("weekly", "monthly"),
+        ),
+        # Monthly figures that begin with one month a year.
+        (
+            ["2012-01", "2013-01", "2014-01", "2015-01"],
+            ["2015-01", "2015-02", "2015-03"],
+            ("monthly",),
+        ),
+        # Hours of a series that reports now and then.
+        (
+            ["2024-01-02T01-05", "2024-01-02T02-05"],
+            ["2024-01-05T01-05", "2024-01-07T01-05"],
+            ("local-hourly", "hourly"),
+        ),
+    ],
+)
+def test_only_frequencies_that_the_route_offers_count(
+    serve: Callable[[_Dataset], EIA],
+    tmp_path: Path,
+    stored: list[str],
+    fetched: list[str],
+    offered: tuple[str, ...],
+    tidy: bool,
+) -> None:
+    """This function checks that uneven dates are not taken for a frequency that the route lacks."""
+    dataset = _Dataset(_SPOT_FACETS, default_frequency=offered[0], frequencies=offered)
+    eia, path = serve(dataset), tmp_path / "wti.csv"
+    dataset.rows = _spots(stored)
+    eia.update_csv(path, _ROUTE, tidy=tidy, frequency=offered[0])
+    dataset.rows = _spots(fetched, 10)
+    eia.update_csv(path, _ROUTE, tidy=tidy, frequency=offered[0])
+    assert len(_stored(path)) == len({*stored, *fetched})
+
+
+@pytest.mark.parametrize(
+    ("stored", "fetched"),
+    [
+        # A company that imported in the first month of four quarters.
+        (["2023-01", "2023-04", "2023-07", "2023-10"], ["2023-10", "2023-11"]),
+        # One new month where the metadata name another default.
+        (["2023-10", "2023-11", "2023-12"], ["2024-01"]),
+    ],
+)
+def test_the_label_of_a_month_shows_its_frequency(
+    serve: Callable[[_Dataset], EIA],
+    tmp_path: Path,
+    stored: list[str],
+    fetched: list[str],
+) -> None:
+    """This function checks that months are not taken for quarters or years in the default shape."""
+    offered = ("annual", "quarterly", "monthly")
+    dataset = _Dataset(_SPOT_FACETS, default_frequency="annual", frequencies=offered)
+    eia, path = serve(dataset), tmp_path / "imports.csv"
+    dataset.rows = _spots(stored)
+    eia.update_csv(path, _ROUTE)
+    dataset.rows = _spots(fetched, 10)
+    eia.update_csv(path, _ROUTE)
+    assert len(_stored(path)) == len({*stored, *fetched})
+
+
 # --------------------------------------------------------------------------- #
 # Comparison with stored rows
 # --------------------------------------------------------------------------- #

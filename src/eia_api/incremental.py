@@ -171,11 +171,21 @@ def _without_unit_code(fresh: pd.DataFrame, stored: pd.DataFrame) -> pd.DataFram
 # The least number of hours between two periods of each frequency.
 _HOURS = {
     "hourly": 1,
+    "local-hourly": 1,
     "daily": 24,
     "weekly": 7 * 24,
     "monthly": 28 * 24,
     "quarterly": 90 * 24,
     "annual": 365 * 24,
+}
+
+# The frequencies whose periods EIA writes in each form (0 for any digit). Other
+# forms are those of hours.
+_LABELS = {
+    "0000": ["annual"],
+    "0000-Q0": ["quarterly"],
+    "0000-00": ["monthly"],
+    "0000-00-00": ["daily", "weekly"],
 }
 
 # How many distances between stored dates, and which share of them, must agree
@@ -189,20 +199,58 @@ _REGULAR_SHARE = 0.9
 _FIRST_MONTHS = {"quarterly": [1, 4, 7, 10], "annual": [1]}
 
 
-def _frequency_of(hours: float) -> str:
+def _possible(fresh: pd.DataFrame, when: str, offered: Collection[str]) -> list[str]:
+    """
+    This function lists the frequencies that the rows can have.
+
+    Args:
+        fresh (pd.DataFrame): The fetched rows.
+        when (str): Their column with the date. A raw ``"period"`` shows the
+            frequency by its form; only days and weeks look alike.
+        offered (Collection[str]): The frequencies that the route's metadata
+            list; empty if they list none.
+
+    Returns:
+        list[str]: The names, the finest frequency first.
+    """
+    names = list(_HOURS)
+    if when == "period":
+        forms = _form(fresh[when]).unique()
+        written = {n for f in forms for n in _LABELS.get(f, ["hourly", "local-hourly"])}
+        names = [n for n in names if n in written]
+    return [n for n in names if n in offered] or names
+
+
+def _form(period: pd.Series) -> pd.Series:
+    """
+    This function returns the form of period labels, such as ``0000-00`` for ``2024-01``.
+
+    Args:
+        period (pd.Series): The labels.
+
+    Returns:
+        pd.Series: The labels with 0 for every digit.
+    """
+    return period.astype(str).str.upper().str.replace(r"\d", "0", regex=True)
+
+
+def _frequency_of(hours: float, names: Sequence[str]) -> str:
     """
     This function names the coarsest frequency whose periods can be this close together.
 
     Args:
         hours (float): The distance between two dates.
+        names (Sequence[str]): The possible frequencies, the finest first.
 
     Returns:
-        str: The frequency, such as ``"daily"`` for 72 hours.
+        str: The frequency, such as ``"daily"`` for 72 hours; the finest one if
+        the dates are closer together than any allows, as those of two weeks
+        with a holiday are.
     """
     return max(
-        (name for name, least in _HOURS.items() if least <= hours),
+        (name for name in names if _HOURS[name] <= hours),
         key=_HOURS.__getitem__,
-        default="hourly",
+        default=names[0],
     )
 
 
@@ -241,9 +289,7 @@ def _dated_series(
     """
     if when == "period":
         # Periods of another form (2024 beside 2024-01) replace nothing.
-        form = fresh[when].astype(str).str.replace(r"\d", "0", regex=True)
-        held = stored[when].astype(str).str.replace(r"\d", "0", regex=True)
-        stored = stored[held.isin(form.unique())]
+        stored = stored[_form(stored[when]).isin(_form(fresh[when]).unique())]
     keys = [c for c in identity if c != when]
     parts = []
     for frame in (stored, fresh):
@@ -267,6 +313,7 @@ def _check_frequency(
     fresh: pd.DataFrame,
     identity: Sequence[str],
     asked: str | None,
+    offered: Collection[str],
     holder: str,
 ) -> None:
     """
@@ -278,13 +325,17 @@ def _check_frequency(
     the dates of one series. Stored rows closer together than the asked
     frequency allows are of a finer one. Stored rows at the regular distance of
     a coarser one are refused if the fresh rows are closer together. One stored
-    date per series tells nothing, and is let through.
+    date per series tells nothing, and is let through. Only the frequencies that
+    the route offers count, and in the default shape only those that EIA labels
+    in the way of the rows: monthly figures that begin with a January a year are
+    not annual ones.
 
     Args:
         stored (pd.DataFrame): The stored rows.
         fresh (pd.DataFrame): The fetched rows.
         identity (Sequence[str]): The columns that identify an observation.
         asked (str | None): The frequency asked for, or the route's default.
+        offered (Collection[str]): The frequencies that the route's metadata list.
         holder (str): What holds the stored rows, for the message.
 
     Raises:
@@ -297,17 +348,19 @@ def _check_frequency(
     held, got = _gaps(held_rows), _gaps(new_rows)
     if held.empty:
         return
-    has = _frequency_of(held.median())
+    names = _possible(fresh, when, offered)
+    has = _frequency_of(held.median(), names)
     # The frequency of the answer, by the query and by its own dates.
-    gets = [asked] if asked in _HOURS else []
+    gets = [asked] if asked in names else []
     if not got.empty:
-        gets.append(_frequency_of(got.median()))
-    finer = bool(gets) and held.median() < min(_HOURS[name] for name in gets)
+        gets.append(_frequency_of(got.median(), names))
+    finer = bool(gets) and _HOURS[has] < min(_HOURS[name] for name in gets)
     coarser = (
         not got.empty
-        and got.median() < _HOURS[has]
+        and _HOURS[gets[-1]] < _HOURS[has]
         and len(held) >= _REGULAR_GAPS
-        and held.map(_frequency_of).eq(has).mean() >= _REGULAR_SHARE
+        and held.map(lambda gap: _frequency_of(gap, names)).eq(has).mean()
+        >= _REGULAR_SHARE
         and held_rows["date"].dt.month.isin(_FIRST_MONTHS.get(has, range(13))).all()
     )
     if finer or coarser:

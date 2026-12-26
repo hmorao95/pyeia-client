@@ -296,10 +296,24 @@ def _facet_ids(meta: Mapping[str, Any]) -> list[str]:
     Returns:
         list[str]: The ids, in the metadata's order.
     """
+    return _listed_ids(meta, "facets")
+
+
+def _listed_ids(meta: Mapping[str, Any], name: str) -> list[str]:
+    """
+    This function lists the ids of one of the lists in a dataset's metadata.
+
+    Args:
+        meta (Mapping[str, Any]): The dataset's metadata.
+        name (str): The list, ``"facets"`` or ``"frequency"``.
+
+    Returns:
+        list[str]: The ids, in the metadata's order.
+    """
     return [
-        str(f["id"])
-        for f in meta.get("facets", []) or []
-        if isinstance(f, dict) and f.get("id")
+        str(item["id"])
+        for item in meta.get(name, []) or []
+        if isinstance(item, dict) and item.get("id")
     ]
 
 

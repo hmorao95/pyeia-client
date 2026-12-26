@@ -90,6 +90,7 @@ from eia_api.query import (
     _encode_data_params,  # For encoding the data parameters
     _facet_ids,  # For the facets that the metadata list
     _facet_lists,  # For listing the facet filters once per query
+    _listed_ids,  # For the frequencies that the metadata list
     _norm_route,  # For canonical route paths
     _period_bound,  # For the start and end of a query
     _refuse_reversed,  # For a start after the end
@@ -1274,8 +1275,10 @@ class EIA(_EIABase, BaseClient):
             kwargs (Mapping[str, Any]): The arguments for :meth:`get_data`.
             holder (str): What holds the stored rows, for the message.
         """
-        asked = kwargs.get("frequency") or self.metadata(route).get("defaultFrequency")
-        _check_frequency(stored, fresh, identity, asked, holder)
+        meta = self.metadata(route)
+        asked = kwargs.get("frequency") or meta.get("defaultFrequency")
+        offered = _listed_ids(meta, "frequency")
+        _check_frequency(stored, fresh, identity, asked, offered, holder)
 
     def update_csv(
         self,

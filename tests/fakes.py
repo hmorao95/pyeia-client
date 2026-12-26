@@ -286,6 +286,7 @@ class _Dataset:
         facets: list[str],
         measures: tuple[str, ...] = (),
         default_frequency: str | None = None,
+        frequencies: tuple[str, ...] = (),
     ) -> None:
         """This method sets the metadata; without ``measures`` the route has one ``value`` column."""
         self.meta: dict[str, Any] = {
@@ -294,6 +295,8 @@ class _Dataset:
         }
         if default_frequency is not None:
             self.meta["defaultFrequency"] = default_frequency
+        if frequencies:
+            self.meta["frequency"] = [{"id": f} for f in frequencies]
         self.rows: list[dict[str, Any]] = []
         self.by_frequency: dict[str, list[dict[str, Any]]] = {}
         self.queries: list[list[tuple[str, str]]] = []

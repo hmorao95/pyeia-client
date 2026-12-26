@@ -47,8 +47,9 @@ again.
   update without `frequency` fetches the dataset's default: weekly means
   replaced the Friday prices of a daily file, and in the tidy shape, which dates
   every period by its first day, a yearly figure replaced January's. The
-  frequency of a file is told by the distance between its dates, so a file with
-  one date for each series is not checked.
+  frequency of a file is told by the form of its periods, the distance between
+  its dates and the frequencies that the dataset offers, so a file with one date
+  for each series is not checked.
 - `new_observations` also returns the rows with a figure in a value column that
   the stored data do not have. They were left out without a word.
 - `new_observations` no longer reports every row of a plain `pd.read_csv` frame
